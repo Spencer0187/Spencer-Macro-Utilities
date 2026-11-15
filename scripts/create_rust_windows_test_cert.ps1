@@ -63,11 +63,15 @@ try {
         $myStore.Close()
     }
 
-    # Trust only this certificate in this disposable runner's user store.
+    # Trust this identity only on the disposable runner. CurrentUser/Root can
+    # trigger an interactive Windows security prompt on a headless CI runner;
+    # the elevated Windows runner can safely use LocalMachine/Root instead.
     $trustedPublic = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
         $temporary.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert)
     )
-    $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new("Root", $storeLocation)
+    $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+        "Root", [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine
+    )
     $rootStore.Open($readWrite)
     try {
         $rootStore.Add($trustedPublic)
