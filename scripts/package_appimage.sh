@@ -11,11 +11,10 @@ OUTPUT_NAME="${SMU_APPIMAGE_NAME:-Spencer-Macro-Utilities-x86_64.AppImage}"
 APP_ICON_SOURCE="$ROOT_DIR/AppImage/SMU.png"
 PINNED_APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
 PINNED_APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
-# AppImage/type2-runtime commit 75849dce7cc37e4319b633df1f116ca895c71a12.
-# The asset API URL remains tied to this exact GitHub asset even when the
-# project's mutable "continuous" release is updated.
-PINNED_RUNTIME_URL="https://api.github.com/repos/AppImage/type2-runtime/releases/assets/456065460"
-PINNED_RUNTIME_SHA256="1cc49bcf1e2ccd593c379adb17c9f85a36d619088296504de95b1d06215aebbf"
+# Use a dated AppImage/type2-runtime release, not an asset ID from the mutable
+# "continuous" release: GitHub deletes/replaces those assets on updates.
+PINNED_RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+PINNED_RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
 
 if [[ "$(uname -m)" != "x86_64" ]]; then
   echo "ERROR: the AppImage release target currently supports x86_64 Linux only." >&2
@@ -66,7 +65,7 @@ resolve_appimagetool() {
 resolve_runtime() {
   if [[ -z "$APPIMAGE_RUNTIME" ]]; then
     mkdir -p "$TOOLS_DIR"
-    APPIMAGE_RUNTIME="$TOOLS_DIR/type2-runtime-75849dce-x86_64"
+    APPIMAGE_RUNTIME="$TOOLS_DIR/type2-runtime-20251108-x86_64"
   fi
 
   if [[ -e "$APPIMAGE_RUNTIME" ]]; then

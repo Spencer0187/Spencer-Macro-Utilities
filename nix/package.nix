@@ -86,6 +86,12 @@ rustPlatform.buildRustPackage {
   cargoBuildFlags = [ "--package=smu-app" ];
   cargoTestFlags = [ "--package=smu-app" ];
 
+  # Ninja is needed by the SDL3 CMake sub-build, but its Nix setup hook must
+  # not replace Cargo's build, test, or install phases for this Rust package.
+  dontUseNinjaBuild = true;
+  dontUseNinjaCheck = true;
+  dontUseNinjaInstall = true;
+
   nativeBuildInputs = [
     cmake
     ninja
@@ -196,8 +202,12 @@ rustPlatform.buildRustPackage {
 
     sdlName="$(cat "$helperOut/sdl-name")"
     install -Dm755 "$helperOut/$sdlName" "$out/lib/$sdlName"
-    ln -s "$sdlName" "$out/lib/libSDL3.so.0"
-    ln -s "$sdlName" "$out/lib/libSDL3.so"
+    if [ "$sdlName" != "libSDL3.so.0" ]; then
+      ln -sfn "$sdlName" "$out/lib/libSDL3.so.0"
+    fi
+    if [ "$sdlName" != "libSDL3.so" ]; then
+      ln -sfn "$sdlName" "$out/lib/libSDL3.so"
+    fi
 
     makeWrapper "$appDir/nethelper-unwrapped" "$appDir/nethelper" \
       --prefix PATH : "${runtimePath}"

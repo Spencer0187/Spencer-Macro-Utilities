@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - rewrite/rust
+      - rust-rewrite
     paths:
       - "rust/**"
       - "compat/**"
