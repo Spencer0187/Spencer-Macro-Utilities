@@ -50,6 +50,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         .set("ProductVersion", &version)
         .set_version_info(winres::VersionInfo::FILEVERSION, packed)
         .set_version_info(winres::VersionInfo::PRODUCTVERSION, packed);
+    // winres 0.1.12 emits \\' for an apostrophe in an RC string. Windows RC
+    // treats that backslash as literal, corrupting the PE CompanyName field.
+    let rc_path = PathBuf::from(std::env::var("OUT_DIR")?).join("resource.rc");
+    resource.write_resource_file(&rc_path)?;
+    let rc = fs::read_to_string(&rc_path)?;
+    let escaped_company = r#"VALUE "CompanyName", "Spencer\'s Open Source Macro Industries""#;
+    let company = r#"VALUE "CompanyName", "Spencer's Open Source Macro Industries""#;
+    if !rc.contains(escaped_company) && !rc.contains(company) {
+        return Err("Windows resource is missing the expected CompanyName".into());
+    }
+    fs::write(&rc_path, rc.replace(escaped_company, company))?;
+    resource.set_resource_file(rc_path.to_str().ok_or("Windows RC path is not valid UTF-8")?);
     resource.compile()?;
     Ok(())
 }

@@ -132,7 +132,10 @@ fn validate_bundle_archive(bytes: &[u8]) -> Result<BTreeSet<String>, WindowsBund
         let mut entry = archive.by_index(index).map_err(|_| {
             WindowsBundleError::new("Windows update bundle contains an unreadable ZIP entry.")
         })?;
-        let relative = normalized_relative_name(entry.name())?;
+        let name = entry.name().map_err(|_| {
+            WindowsBundleError::new("Windows update bundle contains an unreadable ZIP filename.")
+        })?;
+        let relative = normalized_relative_name(&name)?;
         if entry.is_dir() {
             continue;
         }
@@ -218,7 +221,10 @@ pub fn windows_bundle_file_sha256(
         if entry.is_dir() {
             continue;
         }
-        let Some(relative) = normalized_relative_name(entry.name())? else {
+        let name = entry.name().map_err(|_| {
+            WindowsBundleError::new("Windows update bundle contains an unreadable ZIP filename.")
+        })?;
+        let Some(relative) = normalized_relative_name(&name)? else {
             continue;
         };
         if !expected_files.contains(&relative) || digests.contains_key(&relative) {
@@ -471,7 +477,12 @@ pub fn extract_windows_bundle(
             if entry.is_dir() {
                 continue;
             }
-            let Some(relative) = normalized_relative_name(entry.name())? else {
+            let name = entry.name().map_err(|_| {
+                WindowsBundleError::new(
+                    "Windows update bundle contains an unreadable ZIP filename.",
+                )
+            })?;
+            let Some(relative) = normalized_relative_name(&name)? else {
                 continue;
             };
             if !expected_files.contains(&relative) || !extracted.insert(relative.clone()) {

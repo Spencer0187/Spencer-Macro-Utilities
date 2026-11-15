@@ -92,7 +92,10 @@ pub fn validate_macos_bundle_archive(bytes: &[u8]) -> Result<String, MacosBundle
                 "Downloaded macOS update contains an encrypted ZIP entry.",
             ));
         }
-        let parts = normalized_zip_name(entry.name())?;
+        let name = entry.name().map_err(|_| {
+            MacosBundleError::new("Downloaded macOS update contains an invalid ZIP filename.")
+        })?;
+        let parts = normalized_zip_name(&name)?;
         if entry.is_dir() && parts.as_slice() == ["__MACOSX"] {
             continue;
         }

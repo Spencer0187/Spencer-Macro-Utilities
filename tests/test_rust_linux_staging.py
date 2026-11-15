@@ -36,6 +36,9 @@ class RustLinuxStagingTest(unittest.TestCase):
         self.assertIn('cargoRoot = "rust";', package)
         self.assertIn('buildAndTestSubdir = "rust";', package)
         self.assertIn("rustPlatform.bindgenHook", package)
+        self.assertIn("dontUseNinjaBuild = true;", package)
+        self.assertIn("dontUseNinjaCheck = true;", package)
+        self.assertIn("dontUseNinjaInstall = true;", package)
         self.assertIn("GOPROXY=off", package)
         self.assertIn("GOSUMDB=off", package)
         self.assertIn("go test -mod=vendor ./...", package)
@@ -51,8 +54,10 @@ class RustLinuxStagingTest(unittest.TestCase):
             package,
         )
         self.assertIn('install -Dm755 "$helperOut/$sdlName" "$out/lib/$sdlName"', package)
-        self.assertIn('ln -s "$sdlName" "$out/lib/libSDL3.so.0"', package)
-        self.assertIn('ln -s "$sdlName" "$out/lib/libSDL3.so"', package)
+        self.assertIn('if [ "$sdlName" != "libSDL3.so.0" ]; then', package)
+        self.assertIn('ln -sfn "$sdlName" "$out/lib/libSDL3.so.0"', package)
+        self.assertIn('if [ "$sdlName" != "libSDL3.so" ]; then', package)
+        self.assertIn('ln -sfn "$sdlName" "$out/lib/libSDL3.so"', package)
         self.assertIn('--prefix LD_LIBRARY_PATH : "$out/lib:${runtimeLibraryPath}"', package)
 
     def test_nix_cargo_lock_has_no_git_dependencies(self) -> None:

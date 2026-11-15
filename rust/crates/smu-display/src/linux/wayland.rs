@@ -660,8 +660,8 @@ fn run_screencast_worker(
             .select_sources(
                 &session,
                 SelectSourcesOptions::default()
-                    .set_cursor_mode(CursorMode::Hidden)
-                    .set_sources(ashpd::enumflags2::BitFlags::from_flag(SourceType::Monitor))
+                    .set_cursor_mode(CursorMode::HIDDEN)
+                    .set_sources(SourceType::MONITOR)
                     .set_multiple(false)
                     .set_restore_token(None)
                     .set_persist_mode(PersistMode::DoNot),
@@ -711,7 +711,7 @@ fn run_remote_desktop_worker(
             .select_devices(
                 &session,
                 SelectDevicesOptions::default()
-                    .set_devices(ashpd::enumflags2::BitFlags::from_flag(DeviceType::Pointer))
+                    .set_devices(DeviceType::POINTER)
                     .set_persist_mode(PersistMode::DoNot)
                     .set_restore_token(None),
             )
@@ -721,8 +721,8 @@ fn run_remote_desktop_worker(
             .select_sources(
                 &session,
                 SelectSourcesOptions::default()
-                    .set_cursor_mode(CursorMode::Hidden)
-                    .set_sources(ashpd::enumflags2::BitFlags::from_flag(SourceType::Monitor))
+                    .set_cursor_mode(CursorMode::HIDDEN)
+                    .set_sources(SourceType::MONITOR)
                     .set_multiple(false)
                     .set_restore_token(None)
                     .set_persist_mode(PersistMode::DoNot),
@@ -730,7 +730,7 @@ fn run_remote_desktop_worker(
             .await?
             .response()?;
         let response = remote.start(&session, None, StartOptions::default()).await?.response()?;
-        if !response.devices().contains(DeviceType::Pointer) {
+        if !response.devices().contains(DeviceType::POINTER) {
             return Err(ashpd::Error::NoResponse);
         }
         let stream = response.streams().first().cloned().ok_or(ashpd::Error::NoResponse)?;
