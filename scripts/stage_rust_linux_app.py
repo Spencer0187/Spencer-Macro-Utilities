@@ -28,22 +28,28 @@ def run(command: list[str], *, cwd: Path, env: dict[str, str]) -> None:
 
 
 def resolve_sdl_library(target_dir: Path, profile: str) -> Path:
-    candidates: set[Path] = set()
-    pattern = f"{profile}/build/sdl3-sys-*/out/lib64/libSDL3.so.0"
-    for soname_link in target_dir.glob(pattern):
-        try:
-            resolved = soname_link.resolve(strict=True)
-        except OSError:
-            continue
-        if resolved.is_file():
-            candidates.add(resolved)
+    # SDL3 uses lib64 on some distributions and lib on others. Prefer the
+    # installed library, but accept the CMake build output if it wasn't
+    # installed. All three locations belong to the same Cargo build-script.
+    candidates: dict[Path, Path] = {}
+    for cargo_build in (target_dir / profile / "build").glob("sdl3-sys-*/out"):
+        for directory in ("lib64", "lib", "build"):
+            library_dir = cargo_build / directory
+            soname_link = library_dir / "libSDL3.so.0"
+            try:
+                resolved = soname_link.resolve(strict=True)
+            except (OSError, RuntimeError):
+                continue
+            if resolved.is_file() and resolved.parent == library_dir.resolve():
+                candidates[cargo_build] = resolved
+                break
     if len(candidates) != 1:
-        rendered = ", ".join(str(path) for path in sorted(candidates)) or "none"
+        rendered = ", ".join(str(path) for path in sorted(candidates.values())) or "none"
         raise RuntimeError(
             "expected exactly one Cargo-built SDL3 soname target under "
             f"{target_dir / profile}, found {len(candidates)}: {rendered}"
         )
-    return next(iter(candidates))
+    return next(iter(candidates.values()))
 
 
 def stage_runtime(binary: Path, sdl_library: Path, stage_dir: Path) -> tuple[Path, Path]:

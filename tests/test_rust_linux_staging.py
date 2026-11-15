@@ -567,6 +567,42 @@ class RustLinuxStagingTest(unittest.TestCase):
             (out / "libSDL3.so.0").symlink_to(real.name)
             self.assertEqual(MODULE.resolve_sdl_library(target, "release"), real)
 
+    def test_resolve_sdl_library_supports_lib_and_build_layouts(self) -> None:
+        for subdir in ("lib", "build"):
+            with self.subTest(subdir=subdir), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory)
+                out = target / "release" / "build" / "sdl3-sys-abc" / "out" / subdir
+                out.mkdir(parents=True)
+                real = out / "libSDL3.so.0.4.14"
+                real.write_bytes(b"sdl")
+                (out / "libSDL3.so.0").symlink_to(real.name)
+                self.assertEqual(MODULE.resolve_sdl_library(target, "release"), real)
+
+    def test_resolve_sdl_library_prefers_installed_over_build_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            root = target / "release" / "build" / "sdl3-sys-abc" / "out"
+            for subdir in ("lib", "build"):
+                out = root / subdir
+                out.mkdir(parents=True)
+                (out / "libSDL3.so.0.4.14").write_bytes(subdir.encode())
+                (out / "libSDL3.so.0").symlink_to("libSDL3.so.0.4.14")
+            self.assertEqual(
+                MODULE.resolve_sdl_library(target, "release"),
+                root / "lib" / "libSDL3.so.0.4.14",
+            )
+
+    def test_resolve_sdl_library_rejects_escaped_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            out = target / "release" / "build" / "sdl3-sys-abc" / "out" / "lib"
+            out.mkdir(parents=True)
+            escaped = target / "unrelated.so"
+            escaped.write_bytes(b"not-cargo-sdl")
+            (out / "libSDL3.so.0").symlink_to(escaped)
+            with self.assertRaises(RuntimeError):
+                MODULE.resolve_sdl_library(target, "release")
+
     def test_stage_runtime_renames_binary_and_creates_sdl_soname_links(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
