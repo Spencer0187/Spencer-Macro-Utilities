@@ -1044,6 +1044,7 @@ class RustWindowsStagingTest(unittest.TestCase):
         self.assertIn("--only-platform windows-x64", workflow)
         self.assertIn("SMU-Update-Helper.exe", workflow)
         self.assertIn("New-SelfSignedCertificate", workflow)
+        self.assertIn('shell: powershell\n        run: |\n          Write-Host "Creating ephemeral', workflow)
         self.assertIn('"Cert:\\CurrentUser\\Root"', workflow)
         self.assertIn("SMU_RUST_WINDOWS_TEST_CERT_THUMBPRINT", workflow)
         self.assertIn("signtool.exe", workflow)
