@@ -290,6 +290,7 @@ fn install_listener_api(
             }
             let scan_ms = listener_scan_ms(lua, scan_value)?;
             while execution.reason() == ScriptStopReason::None {
+                execution_context.check_capture_health(device.as_ref())?;
                 poll_once_lua(lua, &execution, &callback_context, device.as_ref())?;
                 if execution.reason() != ScriptStopReason::None {
                     break;

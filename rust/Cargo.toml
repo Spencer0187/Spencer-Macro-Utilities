@@ -47,7 +47,7 @@ objc2 = "=0.6.4"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 objc2-application-services = { version = "=0.3.2", default-features = false, features = ["std", "AXUIElement", "HIServices"] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFData", "CFDate", "CFMachPort", "CFRunLoop"] }
-objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGGeometry", "CGRemoteOperation"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "CGGeometry", "CGRemoteOperation"] }
 pipewire = "=0.10.1"
 regress = { version = "=0.12.0", features = ["prohibit-unsafe"] }
 sdl3 = { version = "0.18", features = ["build-from-source"] }

@@ -57,6 +57,10 @@ pub enum ShellAction {
     OpenLinuxInputSetupDocs,
     #[cfg(target_os = "linux")]
     RetryLinuxInputPermissions,
+    #[cfg(target_os = "linux")]
+    CopyKeydSetupCommand,
+    #[cfg(target_os = "linux")]
+    RetryKeydCompatibility,
     StartWaylandScreenCaptureFromSettings,
     StopWaylandScreenCaptureFromSettings,
     StartWaylandRemoteDesktopFromSettings,
@@ -107,6 +111,7 @@ const PROFILES_BUTTON_WIDTH: f32 = 125.0;
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum LinuxModal {
+    KeydCompatibility,
     LagSwitchHelper,
     FreezeHelper,
     WaylandScreenCapture,
@@ -119,6 +124,8 @@ struct LinuxModalState {
     pending_open: std::collections::BTreeSet<LinuxModal>,
     pending_lag_switch_helper_start: bool,
     admin_error: String,
+    keyd_status: String,
+    keyd_verified: bool,
 }
 
 #[cfg(target_os = "windows")]
@@ -236,6 +243,7 @@ fn parity_theme_name(case: Option<&str>) -> Option<&'static str> {
 #[cfg(target_os = "linux")]
 fn parity_linux_modal(case: Option<&str>) -> Option<LinuxModal> {
     match case {
+        Some("modal-keyd-compatibility") => Some(LinuxModal::KeydCompatibility),
         Some("modal-admin-user-reference") => Some(LinuxModal::LagSwitchHelper),
         Some("modal-freeze-helper-user-reference") => Some(LinuxModal::FreezeHelper),
         Some("modal-wayland-screen-user-reference") => Some(LinuxModal::WaylandScreenCapture),
@@ -626,6 +634,19 @@ impl ShellState {
     ) {
         self.platform_input_ready = !status.required;
         self.linux_input_setup = status;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn request_keyd_compatibility_popup(&mut self) {
+        self.linux_modals.pending_open.insert(LinuxModal::KeydCompatibility);
+        self.linux_modals.keyd_verified = false;
+        self.linux_modals.keyd_status.clear();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_keyd_compatibility_status(&mut self, message: String, verified: bool) {
+        self.linux_modals.keyd_status = message;
+        self.linux_modals.keyd_verified = verified;
     }
 
     #[cfg(target_os = "macos")]
@@ -1339,6 +1360,9 @@ fn render_linux_modals(
     state: &mut ShellState,
     theme: &theme::ThemeDefinition,
 ) -> Option<ShellAction> {
+    if let Some(action) = render_keyd_compatibility_modal(ui, &mut state.linux_modals) {
+        return Some(action);
+    }
     if let Some(action) = render_lag_switch_helper_modal(ui, state, theme) {
         return Some(action);
     }
@@ -1349,6 +1373,52 @@ fn render_linux_modals(
         return Some(action);
     }
     render_wayland_remote_desktop_modal(ui, &mut state.linux_modals)
+}
+
+#[cfg(target_os = "linux")]
+pub fn keyd_setup_command() -> String {
+    format!(
+        "sudo python3 -I - <<'SMU_KEYD_SETUP'\n{}\nSMU_KEYD_SETUP\n",
+        include_str!("../../../../scripts/keyd_compat_setup.py").trim_end()
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn render_keyd_compatibility_modal(ui: &Ui, state: &mut LinuxModalState) -> Option<ShellAction> {
+    const TITLE: &str = "keyd Compatibility Setup";
+    open_linux_modal(ui, state, LinuxModal::KeydCompatibility, TITLE);
+    set_next_privileged_modal_layout(ui, 590.0, Condition::Appearing, None);
+    let _popup =
+        ui.begin_modal_popup_config(TITLE).flags(WindowFlags::ALWAYS_AUTO_RESIZE).begin()?;
+    ui.text_wrapped("The requested macro needs independent keyboard input, but SMU's virtual input is exclusively grabbed while keyd is active.");
+    ui.text_wrapped("If keyd is intercepting SMU, exclude its two virtual devices. This is a one-time compatibility step; your existing keyboard mappings are preserved.");
+    crate::parity::separator(ui);
+    ui.bullet_text("Copy the setup command and paste it into a terminal.");
+    ui.bullet_text("The command uses sudo and Python 3, backs up the configuration, validates it, and reloads keyd.");
+    ui.bullet_text("Return here, retry detection, then start the macro again.");
+    if !state.keyd_status.is_empty() {
+        crate::parity::separator(ui);
+        ui.text_wrapped(&state.keyd_status);
+    }
+    crate::parity::separator(ui);
+    if state.keyd_verified {
+        if ui.button("Done") {
+            ui.close_current_popup();
+        }
+        return None;
+    }
+    if ui.button("Copy setup command") {
+        return Some(ShellAction::CopyKeydSetupCommand);
+    }
+    ui.same_line();
+    if ui.button("Retry detection") {
+        return Some(ShellAction::RetryKeydCompatibility);
+    }
+    ui.same_line();
+    if ui.button("Cancel##KeydCompatibility") {
+        ui.close_current_popup();
+    }
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -2116,6 +2186,7 @@ mod profile_adapter_tests {
     #[test]
     fn linux_modal_parity_cases_queue_expected_popup() {
         for (case, modal) in [
+            ("modal-keyd-compatibility", LinuxModal::KeydCompatibility),
             ("modal-admin-user-reference", LinuxModal::LagSwitchHelper),
             ("modal-freeze-helper-user-reference", LinuxModal::FreezeHelper),
             ("modal-wayland-screen-user-reference", LinuxModal::WaylandScreenCapture),
@@ -2126,6 +2197,25 @@ mod profile_adapter_tests {
             assert!(state.linux_modals.pending_open.contains(&modal));
             assert_eq!(state.selected_section, -1);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn keyd_compatibility_modal_and_command_are_on_demand() {
+        let mut state = ShellState::default();
+        assert!(!state.linux_modals.pending_open.contains(&LinuxModal::KeydCompatibility));
+        state.request_keyd_compatibility_popup();
+        state.request_keyd_compatibility_popup();
+        assert_eq!(state.linux_modals.pending_open.len(), 1);
+        state.set_keyd_compatibility_status("Verified".to_owned(), true);
+        assert!(state.linux_modals.keyd_verified);
+        state.request_keyd_compatibility_popup();
+        assert!(!state.linux_modals.keyd_verified);
+        assert!(state.linux_modals.keyd_status.is_empty());
+        let command = super::keyd_setup_command();
+        assert!(command.starts_with("sudo python3 -I - <<'SMU_KEYD_SETUP'\n"));
+        assert!(command.ends_with("\nSMU_KEYD_SETUP\n"));
+        assert!(command.contains("-534d:4301") && command.contains("-534d:4302"));
     }
 
     #[cfg(target_os = "linux")]

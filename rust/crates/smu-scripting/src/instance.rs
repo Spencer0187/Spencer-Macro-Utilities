@@ -442,6 +442,7 @@ impl LuaScriptInstance {
         started: impl FnOnce(),
     ) -> Result<(), LuaExecutionError> {
         self.diagnostics.running = true;
+        self.execution_context.begin_capture_scope();
         self.diagnostics.last_warning.clear();
         self.execution_context.clear_lag_switch_diagnostics();
         let has_execute_callback = self.vm.has_function("onExecute");
@@ -535,6 +536,7 @@ impl LuaScriptInstance {
         self.execution_context.release_all_managed_hotkeys(self.services.input.as_ref());
         self.input_callbacks.clear_callbacks(&self.vm);
         self.roblox_log_context.clear_callbacks(&self.vm);
+        self.execution_context.end_capture_scope(self.services.input.as_ref());
         self.call_cleanup(reason);
         self.release_lag_switch_controls();
         self.diagnostics.running = false;
@@ -582,6 +584,7 @@ impl LuaScriptInstance {
     pub fn shutdown(&mut self) {
         self.vm.stop_handle().request_cancel();
         self.execution_context.release_all_managed_hotkeys(self.services.input.as_ref());
+        self.execution_context.end_capture_scope(self.services.input.as_ref());
         self.input_callbacks.clear_callbacks(&self.vm);
         self.roblox_log_context.clear_callbacks(&self.vm);
         for _ in 0..3 {
@@ -637,6 +640,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct FakeInput {
         events: Mutex<Vec<InputEvent>>,
+        captures: Mutex<std::collections::BTreeMap<smu_core::KeyCode, usize>>,
     }
 
     impl FakeInput {
@@ -648,6 +652,27 @@ mod tests {
     impl KeyState for FakeInput {
         fn is_pressed(&self, _key: smu_core::KeyCode) -> bool {
             false
+        }
+
+        fn capture_key(
+            &self,
+            owner: usize,
+            key: smu_core::KeyCode,
+        ) -> Result<(), smu_input::InputError> {
+            let mut captures = self.captures.lock().expect("capture lock");
+            if captures.get(&key).is_some_and(|current| *current != owner) {
+                return Err(smu_input::InputError::new("capture already owned"));
+            }
+            captures.insert(key, owner);
+            Ok(())
+        }
+
+        fn capture_is_active(&self, owner: usize, key: smu_core::KeyCode) -> bool {
+            self.captures.lock().expect("capture lock").get(&key) == Some(&owner)
+        }
+
+        fn release_captured_keys(&self, owner: usize) {
+            self.captures.lock().expect("capture lock").retain(|_, current| *current != owner);
         }
     }
 
@@ -1031,6 +1056,20 @@ mod tests {
         assert!(!network.is_blocking_active());
         assert_eq!(network.clears.lock().expect("clear lock").len(), 1);
         assert!(!instance.diagnostics().running);
+    }
+
+    #[test]
+    fn capture_scope_is_released_after_completion_and_runtime_error() {
+        let (mut instance, input, _, _) = instance_with_services();
+        for (source, should_error) in [
+            ("function onExecute() assert(input.capture('E')) end", false),
+            ("function onExecute() assert(input.capture('E')); error('intentional') end", true),
+        ] {
+            instance.load_source(source.as_bytes(), "capture.lua").expect("load capture script");
+            assert_eq!(instance.execute().is_err(), should_error);
+            assert!(input.captures.lock().expect("capture lock").is_empty());
+            assert!(!instance.execution_context.has_capture_activity());
+        }
     }
 
     #[test]

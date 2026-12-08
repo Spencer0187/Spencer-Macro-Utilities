@@ -10,6 +10,7 @@ Supported file extensions: `.smus`, `.hss`, `.lua`, `.txt`
 | --- | --- | --- | --- | --- |
 | Keyboard input | yes | yes | yes | yes with Accessibility |
 | Global key state reads | yes | yes | yes | yes with Accessibility |
+| Physical keyboard capture (Rust) | yes | yes with evdev/uinput access | yes with evdev/uinput access | yes with Accessibility |
 | Relative mouse | yes | yes | yes | yes with Accessibility |
 | Absolute mouse | yes | yes via X11 | no / limited | yes with Accessibility |
 | Pixel reads | yes | yes via X11 | unplanned | yes with Screen Recording |
@@ -101,6 +102,47 @@ If `@name:` is omitted, SMU uses the file name. Metadata is truncated to reasona
 - Press the script hotkey again or use Force Stop to cancel a running script.
 
 ## Recipes
+
+### Hold a Key to Repeat Itself
+
+Use `input.repeatWhileHeld()` in the Rust runtime, rather than polling a key and sending the same key through `pressKey()` without interception. The original physical press would otherwise compete with the synthetic presses at the receiving application.
+
+```lua
+-- @name: Hold E to Spam E
+-- @keybind: F6
+
+function onSettings()
+    ui.sliderInt("press_delay", "Hold Duration (ms)", 25, 5, 200, 260)
+    ui.sliderInt("interval_delay", "Interval Between Presses (ms)", 25, 5, 200, 260)
+end
+
+function onExecute()
+    input.repeatWhileHeld("E", "E",
+        settings.press_delay or 25,
+        settings.interval_delay or 25)
+end
+```
+
+Enable the script, press and release F6 to start it, then hold E. Releasing E stops the current synthetic hold and leaves the script waiting for the next press. Press F6 again or Force Stop to end the script. Use a separate activation hotkey from the repeated key. If testing outside the configured target application, disable the script's foreground restriction.
+
+For custom behavior, acquire the physical key explicitly before using the existing polling API:
+
+```lua
+function onExecute()
+    input.capture("E")
+    while not isCancelled() do
+        if isKeyPressed("E") then
+            pressKey("E", 25)
+            sleep(25)
+        else
+            sleep(10)
+        end
+    end
+end
+```
+
+This lower-level version does not interrupt a running `pressKey()` when E is physically released; prefer the built-in repeat helper for that behavior.
+
 
 ### Toggle-Hold a Managed Combo
 
@@ -581,7 +623,7 @@ Use `ui.hotkey()` for user input triggers and `ui.keyCombo()` for output combos 
 | `clickMouse(key, delay)` | Alias for `pressKey()` that only accepts mouse buttons and mouse wheel actions |
 | `holdKey(key)` | Hold a single key down |
 | `releaseKey(key)` | Release a held single key |
-| `isKeyPressed(key)` | Return whether a single key is currently pressed |
+| `isKeyPressed(key)` | Return physical key state, independently of SMU-generated key presses in the Rust runtime |
 | `isHotkeyPressed(hotkey, options)` | Return whether a hotkey combo is currently pressed. `options` may be `true`, `false`, `"strict"`, `"loose"`, or `{ strict = true/false }` |
 | `typeText(text, delay)` | Type text with an optional per-character delay. `delay` defaults to `30` ms |
 | `mouseWheel(delta)` | Scroll the mouse wheel |
@@ -592,6 +634,8 @@ Use `ui.hotkey()` for user input triggers and `ui.keyCombo()` for output combos 
 
 | Function | Description |
 | --- | --- |
+| `input.capture(key)` | Rust: acquire exclusive physical keyboard capture for this execution and return `true`, or raise an error |
+| `input.repeatWhileHeld(trigger, output, holdMs, intervalMs)` | Rust: block until cancellation, repeatedly pressing the output while the trigger is physically held; automatically capture the trigger when it equals the output |
 | `input.hold(hotkey)` | Managed-hold a hotkey combo |
 | `input.release(hotkey)` | Release a managed-held hotkey combo |
 | `input.setHeld(hotkey, down)` | Set a managed hotkey held state and return the resulting held state |
@@ -616,6 +660,25 @@ Notes:
 - The first scan initializes callback state without firing callbacks.
 - If a callback errors, listening stops and the script exits as an error.
 - Mirroring onto the script's own activation hotkey is blocked unless `allowScriptHotkeyTarget = true` is explicitly passed.
+
+#### Physical Capture and Repetition (Rust Runtime)
+
+- Capture suppresses the original key events globally, while physical state reads still report the held key and SMU-generated output remains independent. Use it only when replacing physical input is intentional. Ordinary `pressKey()` does not implicitly capture.
+- A capture belongs to one script execution. Capturing a key owned by another execution raises an error. Release the captured key before acquiring it; acquisition retries a held-key condition for up to five seconds.
+- Capture supports mapped ordinary keyboard keys, not modifiers, lock keys, mouse buttons, or wheel actions. Repeat with distinct trigger and output does not require capture and supports ordinary keyboard and mouse buttons, but not wheel actions.
+- Both repeat durations default to 25 ms and are clamped to 1–300,000 ms. The helper checks for physical release at approximately 2 ms intervals during a synthetic hold and interval; actual timing depends on scheduling and input delivery.
+- These APIs are available only during `onExecute()`, not while loading the script or in settings/cleanup callbacks. Capture is released automatically on exit, error, timeout, or cancellation. A suppressed physical press already in progress is drained through its release so an unmatched key-up does not escape.
+- The master macro switch, disabling the script, and leaving the allowed foreground target stop capturing scripts. On platforms where foreground detection is unavailable, do not rely on foreground restriction alone.
+- Linux capture requires exclusive evdev access to the affected keyboards and uinput access to forward their other input. Release all keys on affected keyboards when starting. SMU can capture the downstream keyboard of keyd while also capturing other directly available keyboards. With keyd, input state is post-remapping, not raw hardware state. Other exclusive remappers may prevent capture; SMU reports an error rather than assuming interception succeeded. Restart SMU after a keyboard topology change or forwarding fault. Hardware LEDs and device-specific control behavior are not mirrored.
+- **keyd compatibility:** keyd must not intercept SMU's own synthetic or forwarding devices, or their output may feed back into key-state tracking. Add these exclusions to the existing matching keyd configuration's `[ids]` section (retain your other IDs and settings):
+  ```ini
+  [ids]
+  *
+  -534d:4301
+  -534d:4302
+  ```
+  When SMU detects this conflict during capture, its compatibility dialog offers a single copyable setup command (requires sudo and Python 3) which updates the matching configuration files, creates backups, validates the files and reloads keyd. Retry detection in the dialog, then start the macro again. For manual setup, reload keyd and restart SMU. SMU checks output ownership before capture and reports conflicts. If a previously grabbed upstream keyboard resumes direct event delivery, capture is invalidated; restart SMU after changing remapper configuration. Do not copy the wildcard into a configuration that did not already use one.
+- Capture operates on normal OS input delivery, not arbitrary direct HID access by receiving applications. macOS also requires permission for the active event tap. These APIs are not provided by older C++ runtime builds.
 
 #### Mouse and Pixel Functions
 
@@ -762,7 +825,7 @@ It also removes:
 
 - A running script can be stopped by pressing the same activation hotkey again or by using Force Stop in the app.
 - Scripts that poll `isCancelled()`, `sleepUntilCancelled()`, or `throwIfCancelled()` can exit cooperatively.
-- Managed held hotkeys are released before `onCleanup(reason)` runs.
+- Managed held hotkeys and physical capture ownership are released before `onCleanup(reason)` runs.
 - Input callbacks are cleared before `onCleanup(reason)` runs.
 
 Cleanup may:
@@ -787,6 +850,8 @@ Cleanup may not start new actions such as:
 - `freeze(true)`
 - `lagSwitch(true)`
 - `input.hold()`
+- `input.capture()`
+- `input.repeatWhileHeld()`
 - `input.setHeld(hotkey, true)`
 - `input.toggleHeld()`
 - input callback registration

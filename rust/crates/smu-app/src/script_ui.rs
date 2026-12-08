@@ -633,8 +633,10 @@ const LUA_KEYWORDS: [&str; 22] = [
     "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
 ];
 
-const RISKY_LUA_FUNCTIONS: [&str; 16] = [
+const RISKY_LUA_FUNCTIONS: [&str; 18] = [
     "pressKey",
+    "capture",
+    "repeatWhileHeld",
     "clickMouse",
     "holdKey",
     "releaseKey",

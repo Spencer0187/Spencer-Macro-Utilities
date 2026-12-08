@@ -1,5 +1,6 @@
 //! Native macOS CoreGraphics input injection, physical input state, and active-layout text entry.
 
+use crate::capture::{PhysicalKeys, capture_key_supported};
 use crate::state::InputChanges;
 use crate::{
     InputError, InputInjector, KeyState, MACOS_MOUSE_LEFT, MACOS_MOUSE_MIDDLE, MACOS_MOUSE_RIGHT,
@@ -11,8 +12,9 @@ use objc2_core_foundation::{
     kCFRunLoopDefaultMode,
 };
 use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions,
-    CGEventTapPlacement, CGEventTapProxy, CGEventType, CGMouseButton, CGScrollEventUnit,
+    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType, CGMouseButton,
+    CGScrollEventUnit,
 };
 use smu_core::KeyCode;
 use std::ffi::c_void;
@@ -243,7 +245,7 @@ const fn modifier_down_for_flags_changed(key: KeyCode, flags: CGEventFlags) -> b
 struct MacosInputStateShared {
     running: AtomicBool,
     read_initialized: AtomicBool,
-    key_states: [AtomicBool; 258],
+    key_states: PhysicalKeys,
     pending_transient: AtomicU32,
     changes: InputChanges,
 }
@@ -253,7 +255,7 @@ impl Default for MacosInputStateShared {
         Self {
             running: AtomicBool::new(false),
             read_initialized: AtomicBool::new(false),
-            key_states: std::array::from_fn(|_| AtomicBool::new(false)),
+            key_states: PhysicalKeys::default(),
             pending_transient: AtomicU32::new(KeyCode::NONE.raw()),
             changes: InputChanges::default(),
         }
@@ -262,31 +264,48 @@ impl Default for MacosInputStateShared {
 
 impl MacosInputStateShared {
     fn clear(&self) {
-        for state in &self.key_states {
-            state.store(false, Ordering::Relaxed);
-        }
-        self.pending_transient.store(KeyCode::NONE.raw(), Ordering::Release);
+        self.key_states.clear();
+        self.pending_transient
+            .store(KeyCode::NONE.raw(), Ordering::Release);
         self.changes.signal();
     }
 
-    fn set_key_state(&self, key: KeyCode, down: bool) {
-        let Ok(index) = usize::try_from(key.raw()) else {
-            return;
-        };
-        if let Some(state) = self.key_states.get(index)
-            && state.swap(down, Ordering::AcqRel) != down
-        {
-            self.changes.signal();
+    fn seed_physical_state(&self) {
+        for raw in 1..256 {
+            let key = KeyCode::new(raw);
+            let Some(mac_key) = macos_key_code(key) else {
+                continue;
+            };
+            let down = if let Some(button) = mouse_button_description(mac_key) {
+                CGEventSource::button_state(CGEventSourceStateID::HIDSystemState, button.button)
+            } else if macos_windows_key_code(mac_key) == Some(key) {
+                CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, mac_key)
+            } else {
+                continue;
+            };
+            self.key_states.observe(key, down);
         }
     }
 
-    fn handle_event(&self, event_type: CGEventType, event: &CGEvent) {
+    fn observe_key(&self, key: KeyCode, down: bool) -> bool {
+        let previous = self.key_states.is_down(key);
+        let suppressed = self.key_states.observe(key, down);
+        if previous != down {
+            self.changes.signal();
+        }
+        suppressed
+    }
+
+    fn set_key_state(&self, key: KeyCode, down: bool) {
+        self.observe_key(key, down);
+    }
+
+    fn handle_event(&self, event_type: CGEventType, event: &CGEvent) -> bool {
         if CGEvent::integer_value_field(Some(event), CGEventField::EventSourceUserData)
             == INJECTED_EVENT_TAG
         {
-            return;
+            return false;
         }
-
         match event_type {
             CGEventType::KeyDown | CGEventType::KeyUp => {
                 let mac_key =
@@ -294,7 +313,7 @@ impl MacosInputStateShared {
                 if let Ok(mac_key) = u16::try_from(mac_key)
                     && let Some(key) = macos_windows_key_code(mac_key)
                 {
-                    self.set_key_state(key, event_type == CGEventType::KeyDown);
+                    return self.observe_key(key, event_type == CGEventType::KeyDown);
                 }
             }
             CGEventType::FlagsChanged => {
@@ -331,14 +350,18 @@ impl MacosInputStateShared {
                     CGEventField::ScrollWheelEventDeltaAxis1,
                 );
                 if delta != 0 {
-                    let key =
-                        if delta > 0 { KeyCode::MOUSE_WHEEL_UP } else { KeyCode::MOUSE_WHEEL_DOWN };
+                    let key = if delta > 0 {
+                        KeyCode::MOUSE_WHEEL_UP
+                    } else {
+                        KeyCode::MOUSE_WHEEL_DOWN
+                    };
                     self.pending_transient.store(key.raw(), Ordering::Release);
                     self.changes.signal();
                 }
             }
             _ => {}
         }
+        false
     }
 }
 
@@ -359,8 +382,14 @@ unsafe extern "C-unwind" fn event_tap_callback(
     }
     // SAFETY: user_info points to the EventTapContext box kept alive by event_tap_run_loop.
     let context = unsafe { &*(user_info.cast::<EventTapContext>()) };
-    if matches!(event_type, CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput)
-    {
+    if matches!(
+        event_type,
+        CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
+    ) {
+        context.shared.clear();
+        crate::diagnostics::report_failure(
+            "macOS event tap was disabled; physical capture leases were reset".to_owned(),
+        );
         if !context.tap.is_null() {
             // SAFETY: context.tap references the retained event tap for the lifetime of this callback.
             CGEvent::tap_enable(unsafe { &*context.tap }, true);
@@ -368,8 +397,14 @@ unsafe extern "C-unwind" fn event_tap_callback(
         return event_pointer;
     }
     // SAFETY: CoreGraphics guarantees the callback event pointer is valid for the callback duration.
-    context.shared.handle_event(event_type, unsafe { event.as_ref() });
-    event_pointer
+    if context
+        .shared
+        .handle_event(event_type, unsafe { event.as_ref() })
+    {
+        std::ptr::null_mut()
+    } else {
+        event_pointer
+    }
 }
 
 fn event_tap_run_loop(shared: &Arc<MacosInputStateShared>, started: &mpsc::SyncSender<bool>) {
@@ -384,14 +419,16 @@ fn event_tap_run_loop(shared: &Arc<MacosInputStateShared>, started: &mpsc::SyncS
         | event_mask(CGEventType::OtherMouseUp)
         | event_mask(CGEventType::ScrollWheel);
 
-    let mut context =
-        Box::new(EventTapContext { shared: Arc::clone(shared), tap: std::ptr::null() });
+    let mut context = Box::new(EventTapContext {
+        shared: Arc::clone(shared),
+        tap: std::ptr::null(),
+    });
     // SAFETY: callback and user_info remain valid until the retained tap is invalidated and dropped below.
     let Some(tap) = (unsafe {
         CGEvent::tap_create(
             CGEventTapLocation::SessionEventTap,
             CGEventTapPlacement::HeadInsertEventTap,
-            CGEventTapOptions::ListenOnly,
+            CGEventTapOptions::Default,
             mask,
             Some(event_tap_callback),
             std::ptr::from_mut(context.as_mut()).cast::<c_void>(),
@@ -417,6 +454,7 @@ fn event_tap_run_loop(shared: &Arc<MacosInputStateShared>, started: &mpsc::SyncS
     let (common_mode, default_mode) = unsafe { (kCFRunLoopCommonModes, kCFRunLoopDefaultMode) };
     run_loop.add_source(Some(&source), common_mode);
     CGEvent::tap_enable(&tap, true);
+    shared.seed_physical_state();
     shared.read_initialized.store(true, Ordering::Release);
     let _ = started.send(true);
 
@@ -425,7 +463,6 @@ fn event_tap_run_loop(shared: &Arc<MacosInputStateShared>, started: &mpsc::SyncS
     }
 
     shared.read_initialized.store(false, Ordering::Release);
-    shared.changes.signal();
     run_loop.remove_source(Some(&source), common_mode);
     tap.invalidate();
 }
@@ -438,7 +475,10 @@ pub struct MacosInputState {
 
 impl Default for MacosInputState {
     fn default() -> Self {
-        Self { shared: Arc::new(MacosInputStateShared::default()), thread: Mutex::new(None) }
+        Self {
+            shared: Arc::new(MacosInputStateShared::default()),
+            thread: Mutex::new(None),
+        }
     }
 }
 
@@ -448,7 +488,7 @@ impl MacosInputState {
         Self::default()
     }
 
-    /// Start the listen-only CoreGraphics event tap used for physical key/button state and wheel capture.
+    /// Start the filtering CoreGraphics event tap used for physical key/button state and wheel capture.
     ///
     /// # Errors
     ///
@@ -480,7 +520,10 @@ impl MacosInputState {
             .spawn(move || event_tap_run_loop(&shared, &started_tx))
             .map_err(|error| {
                 self.shared.running.store(false, Ordering::Release);
-                InputError::new(format!("macOS input event-tap thread could not start: {error}"))
+                self.shared.changes.signal();
+                InputError::new(format!(
+                    "macOS input event-tap thread could not start: {error}"
+                ))
             })?;
         *thread_slot = Some(thread);
         drop(thread_slot);
@@ -497,7 +540,6 @@ impl MacosInputState {
 
     pub fn shutdown(&self) {
         self.shared.running.store(false, Ordering::Release);
-        self.shared.changes.signal();
         if let Ok(mut thread_slot) = self.thread.lock()
             && let Some(thread) = thread_slot.take()
         {
@@ -524,14 +566,36 @@ impl KeyState for MacosInputState {
         if !self.is_initialized() {
             return false;
         }
-        let Ok(index) = usize::try_from(key.raw()) else {
-            return false;
-        };
-        self.shared.key_states.get(index).is_some_and(|state| state.load(Ordering::Acquire))
+        self.shared.key_states.is_down(key)
+    }
+
+    fn capture_key(&self, owner: usize, key: KeyCode) -> Result<(), InputError> {
+        if !self.is_initialized() {
+            return Err(InputError::new(
+                "macOS physical keyboard event tap is unavailable",
+            ));
+        }
+        if !capture_key_supported(key)
+            || macos_key_code(key).and_then(macos_windows_key_code) != Some(key)
+        {
+            return Err(InputError::new(
+                "key is not supported for physical capture on macOS",
+            ));
+        }
+        self.shared.key_states.acquire(owner, key)
+    }
+
+    fn capture_is_active(&self, owner: usize, key: KeyCode) -> bool {
+        self.is_initialized() && self.shared.key_states.owns_capture(owner, key)
+    }
+
+    fn release_captured_keys(&self, owner: usize) {
+        self.shared.key_states.release_owner(owner);
     }
 
     fn input_change_sequence(&self) -> Option<u64> {
-        self.is_initialized().then(|| self.shared.changes.sequence())
+        self.is_initialized()
+            .then(|| self.shared.changes.sequence())
     }
 
     fn wait_for_input_change(&self, since: u64, max_wait: Duration) {
@@ -548,16 +612,16 @@ impl KeyState for MacosInputState {
         if !self.is_initialized() {
             return None;
         }
-        self.shared.key_states.iter().enumerate().skip(1).find_map(|(raw, state)| {
-            state
-                .load(Ordering::Acquire)
-                .then(|| u32::try_from(raw).ok().map(KeyCode::new))
-                .flatten()
-        })
+        (1..256)
+            .map(KeyCode::new)
+            .find(|key| self.shared.key_states.is_down(*key))
     }
 
     fn consume_next_transient_input(&self) -> Option<KeyCode> {
-        let raw = self.shared.pending_transient.swap(KeyCode::NONE.raw(), Ordering::AcqRel);
+        let raw = self
+            .shared
+            .pending_transient
+            .swap(KeyCode::NONE.raw(), Ordering::AcqRel);
         (raw != KeyCode::NONE.raw()).then_some(KeyCode::new(raw))
     }
 }
@@ -601,7 +665,8 @@ impl MacosInputInjector {
     /// Match the legacy `macos_cursor_movement` preference. `false` preserves game-safe relative deltas;
     /// `true` visibly repositions the cursor by the requested delta.
     pub fn set_direct_cursor_movement(&self, enabled: bool) -> bool {
-        self.direct_cursor_movement.store(enabled, Ordering::Release);
+        self.direct_cursor_movement
+            .store(enabled, Ordering::Release);
         true
     }
 
@@ -624,7 +689,9 @@ impl MacosInputInjector {
         }
         post_tagged_event(&key_down);
 
-        thread::sleep(Duration::from_millis(u64::try_from(delay_ms.max(0)).unwrap_or(0)));
+        thread::sleep(Duration::from_millis(
+            u64::try_from(delay_ms.max(0)).unwrap_or(0),
+        ));
 
         let Some(key_up) = CGEvent::new_keyboard_event(None, 0, false) else {
             return false;
@@ -661,7 +728,9 @@ impl MacosInputInjector {
             return self.post_unicode_character(character, delay_ms);
         }
 
-        thread::sleep(Duration::from_millis(u64::try_from(delay_ms.max(0)).unwrap_or(0)));
+        thread::sleep(Duration::from_millis(
+            u64::try_from(delay_ms.max(0)).unwrap_or(0),
+        ));
         let _ = post_raw_keyboard_event(resolved.key_code, false);
         if shift_held {
             let _ = post_raw_keyboard_event(MAC_KEY_SHIFT, false);
@@ -699,7 +768,11 @@ impl MacosInputInjector {
         let Some(cursor) = current_cursor_point() else {
             return false;
         };
-        let event_type = if down { description.down_type } else { description.up_type };
+        let event_type = if down {
+            description.down_type
+        } else {
+            description.up_type
+        };
         let Some(event) = CGEvent::new_mouse_event(None, event_type, cursor, description.button)
         else {
             return false;
@@ -783,7 +856,9 @@ impl InputInjector for MacosInputInjector {
         if self.post_mouse_move(CGPoint::new(f64::from(x), f64::from(y)), None) {
             Ok(())
         } else {
-            Err(InputError::new("macOS failed to create a global absolute mouse movement event."))
+            Err(InputError::new(
+                "macOS failed to create a global absolute mouse movement event.",
+            ))
         }
     }
 
@@ -877,6 +952,18 @@ impl Drop for MacosInputDevice {
 }
 
 impl KeyState for MacosInputDevice {
+    fn capture_key(&self, owner: usize, key: KeyCode) -> Result<(), InputError> {
+        self.state.capture_key(owner, key)
+    }
+
+    fn capture_is_active(&self, owner: usize, key: KeyCode) -> bool {
+        self.state.capture_is_active(owner, key)
+    }
+
+    fn release_captured_keys(&self, owner: usize) {
+        self.state.release_captured_keys(owner);
+    }
+
     fn is_pressed(&self, key: KeyCode) -> bool {
         self.state.is_pressed(key)
     }
@@ -993,7 +1080,10 @@ mod notification_tests {
             barrier.wait();
             changes.signal();
             for _ in 0..4 {
-                assert_eq!(receiver.recv_timeout(Duration::from_secs(1)), Ok(sequence + 1));
+                assert_eq!(
+                    receiver.recv_timeout(Duration::from_secs(1)),
+                    Ok(sequence + 1)
+                );
             }
         });
     }

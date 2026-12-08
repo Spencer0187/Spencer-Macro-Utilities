@@ -2764,6 +2764,27 @@ impl LinuxRuntimeServices {
             ) => {
                 self.handle_input_setup_action(action, shell_state, window);
             }
+            Some(shell::ShellAction::CopyKeydSetupCommand) => {
+                let message = match window
+                    .subsystem()
+                    .clipboard()
+                    .set_clipboard_text(&shell::keyd_setup_command())
+                {
+                    Ok(()) => "Copied. Paste the command into your terminal.".to_owned(),
+                    Err(error) => format!("Unable to copy the command: {error}"),
+                };
+                shell_state.set_keyd_compatibility_status(message, false);
+            }
+            Some(shell::ShellAction::RetryKeydCompatibility) => {
+                let (message, verified) = match self.input_service.retry_keyd_compatibility() {
+                    Ok(()) => (
+                        "SMU's output devices are independent. Start the macro again.".to_owned(),
+                        true,
+                    ),
+                    Err(error) => (format!("Compatibility check did not pass: {error}"), false),
+                };
+                shell_state.set_keyd_compatibility_status(message, verified);
+            }
             Some(shell::ShellAction::ToggleLagSwitchBackend) => {
                 self.handle_lag_switch_toggle(shell_state);
             }
@@ -3230,6 +3251,10 @@ fn prepare_shared_shell_frame(
     script_app: &ScriptAppServices,
     shell_state: &mut shell::ShellState,
 ) {
+    #[cfg(target_os = "linux")]
+    if smu_input::diagnostics::take_keyd_capture_conflict() {
+        shell_state.request_keyd_compatibility_popup();
+    }
     for warning in smu_input::diagnostics::drain_warnings() {
         script_logging::shared().log_warning(warning.as_bytes());
     }

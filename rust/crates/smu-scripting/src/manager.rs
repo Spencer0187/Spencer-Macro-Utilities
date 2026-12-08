@@ -67,6 +67,7 @@ pub struct ScriptHotkeySnapshot {
     pub loaded: bool,
     pub missing: bool,
     pub running: bool,
+    pub capturing: bool,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -238,6 +239,10 @@ impl ScriptRecord {
             loaded: self.is_loaded(),
             missing: self.is_missing(),
             running: self.is_running(),
+            capturing: self.is_running()
+                && lock(&self.execution_context)
+                    .as_ref()
+                    .is_some_and(ScriptInputContext::has_capture_activity),
         }
     }
 
@@ -722,6 +727,9 @@ impl ScriptManager {
         let Some(handle) = handle else {
             return false;
         };
+        if handle.reason() != crate::ScriptStopReason::None {
+            return false;
+        }
         self.log_info(&format!(
             "Imported script cancel requested via Force Stop: {}",
             record.metadata().name

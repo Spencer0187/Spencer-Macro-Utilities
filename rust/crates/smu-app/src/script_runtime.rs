@@ -126,12 +126,23 @@ fn controller_loop(
         let input_sequence = input.input_change_sequence();
         let current = lock(settings).clone();
         targets.refresh_if_due(&current.process_selector, false, discovery);
+        let scripts = manager.hotkey_snapshots();
         if !current.macro_enabled {
-            std::thread::park_timeout(Duration::from_secs(1));
+            // Unlike ordinary scripts, globally intercepting scripts must not
+            // retain capture when the master macro switch is turned off.
+            for (index, script) in scripts.iter().enumerate() {
+                if capture_must_stop(script, false, true) {
+                    let _ = manager.force_stop_script(index);
+                }
+            }
+            std::thread::park_timeout(if scripts.iter().any(|script| script.running) {
+                ACTIVE_FOREGROUND_RECHECK_INTERVAL
+            } else {
+                Duration::from_secs(1)
+            });
             continue;
         }
 
-        let scripts = manager.hotkey_snapshots();
         if was_pressed.len() != scripts.len() {
             was_pressed = vec![false; scripts.len()];
         }
@@ -141,12 +152,16 @@ fn controller_loop(
                 && script.hotkey.is_bound()
                 && (script.enabled || script.running)
                 && crate::runtime_input::hotkey_pressed(input, script.hotkey);
-            // Foreground eligibility only affects pressed-key edges. Avoid X11/namespace
-            // lookups while no script hotkey is pressed, without changing the 2 ms hotkey
-            // sampling interval or the immediate eligibility check on a new key press.
-            let foreground_allowed = !pressed
+            // Ordinary scripts check foreground on hotkey edges; capturing scripts
+            // continuously check eligibility so global interception cannot outlive it.
+            let foreground_allowed = (!pressed && !script.capturing)
                 || !script.disable_outside_roblox
                 || targets.foreground_allowed(true, foreground);
+            if capture_must_stop(script, true, foreground_allowed) {
+                let _ = manager.force_stop_script(index);
+                was_pressed[index] = pressed;
+                continue;
+            }
             let action =
                 decide_script_action(script, was_pressed[index], pressed, foreground_allowed);
             was_pressed[index] = next_latch(script, pressed, foreground_allowed);
@@ -174,6 +189,17 @@ fn controller_loop(
             std::thread::park_timeout(Duration::from_millis(100));
         }
     }
+}
+
+#[must_use]
+const fn capture_must_stop(
+    script: &ScriptHotkeySnapshot,
+    master_enabled: bool,
+    foreground_allowed: bool,
+) -> bool {
+    script.running
+        && script.capturing
+        && (!master_enabled || !script.enabled || !foreground_allowed)
 }
 
 #[must_use]
@@ -234,7 +260,22 @@ mod tests {
             loaded: true,
             missing: false,
             running: false,
+            capturing: false,
         }
+    }
+
+    #[test]
+    fn capture_is_cancelled_when_master_script_or_foreground_gate_closes() {
+        let mut script = snapshot();
+        script.running = true;
+        script.capturing = true;
+        assert!(!capture_must_stop(&script, true, true));
+        assert!(capture_must_stop(&script, false, true));
+        assert!(capture_must_stop(&script, true, false));
+        script.enabled = false;
+        assert!(capture_must_stop(&script, true, true));
+        script.capturing = false;
+        assert!(!capture_must_stop(&script, false, false));
     }
 
     #[test]

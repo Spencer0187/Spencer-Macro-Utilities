@@ -53,6 +53,23 @@ pub fn drain_warnings() -> Vec<String> {
     warnings.pending.drain(..).collect()
 }
 
+/// A dedicated capture-time remediation request, separate from ordinary
+/// warnings. Multiple simultaneous scripts coalesce into one dialog.
+#[cfg(target_os = "linux")]
+static KEYD_CONFLICT_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+pub(crate) fn report_keyd_capture_conflict() {
+    KEYD_CONFLICT_PENDING.store(true, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn take_keyd_capture_conflict() -> bool {
+    KEYD_CONFLICT_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DUPLICATE_WARNING_INTERVAL, InputWarnings, MAX_PENDING_WARNINGS};

@@ -1,0 +1,15 @@
+-- @name: Hold E to Spam E
+-- @desc: Repeatedly presses E while physically held; stops on release.
+-- @version: 1.0
+-- @keybind: F6
+
+function onSettings()
+    ui.sliderInt("press_delay", "Hold Duration (ms)", 25, 5, 200, 260)
+    ui.sliderInt("interval_delay", "Interval Between Presses (ms)", 25, 5, 200, 260)
+end
+
+function onExecute()
+    input.repeatWhileHeld("E", "E",
+        settings.press_delay or 25,
+        settings.interval_delay or 25)
+end

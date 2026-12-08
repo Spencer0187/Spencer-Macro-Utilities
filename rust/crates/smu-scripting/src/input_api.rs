@@ -8,12 +8,16 @@ use crate::{
 use mlua::{Error as LuaError, Lua, Table, Value};
 use smu_core::{Hotkey, KeyCode};
 use smu_input::{HotkeyMatch, InputDevice, compatibility_key_action, is_hotkey_pressed};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_INPUT_DELAY_MS: i64 = 300_000;
+const CAPTURE_START_TIMEOUT: Duration = Duration::from_secs(5);
+const REPEAT_POLL_INTERVAL: Duration = Duration::from_millis(2);
+const REPEAT_IDLE_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_TYPE_TEXT_BYTES: usize = 4096;
 const SCRIPT_HOTKEY_INTEGER_MAX: i64 = 2_147_483_647;
 const HOTKEY_KEY_MASK: u32 = 0xFFFF;
@@ -79,6 +83,9 @@ struct ScriptInputState {
     lag_switch_warning: Mutex<String>,
     lag_switch_error: Mutex<String>,
     managed: Mutex<ManagedHotkeys>,
+    capture_enabled: AtomicBool,
+    capture_requested: AtomicBool,
+    captured_keys: Mutex<BTreeSet<KeyCode>>,
 }
 
 impl Default for ScriptInputState {
@@ -93,6 +100,9 @@ impl Default for ScriptInputState {
             lag_switch_warning: Mutex::new(String::new()),
             lag_switch_error: Mutex::new(String::new()),
             managed: Mutex::new(ManagedHotkeys::default()),
+            capture_enabled: AtomicBool::new(false),
+            capture_requested: AtomicBool::new(false),
+            captured_keys: Mutex::new(BTreeSet::new()),
         }
     }
 }
@@ -166,6 +176,44 @@ impl ScriptInputContext {
                 device.release_key(key, false);
             }
         }
+    }
+
+    pub(crate) fn begin_capture_scope(&self) {
+        self.state.capture_enabled.store(true, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn has_capture_activity(&self) -> bool {
+        self.state.capture_requested.load(Ordering::Acquire)
+    }
+
+    fn captures(&self) -> MutexGuard<'_, BTreeSet<KeyCode>> {
+        self.state.captured_keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn end_capture_scope(&self, device: Option<&Arc<dyn InputDevice>>) {
+        self.state.capture_enabled.store(false, Ordering::Release);
+        self.state.capture_requested.store(false, Ordering::Release);
+        if let Some(device) = device {
+            device.release_captured_keys(self.owner_token());
+        }
+        self.captures().clear();
+    }
+
+    pub(crate) fn check_capture_health(
+        &self,
+        device: Option<&Arc<dyn InputDevice>>,
+    ) -> mlua::Result<()> {
+        let captures = self.captures();
+        if let Some(key) = captures.iter().find(|&&key| {
+            !device.is_some_and(|device| device.capture_is_active(self.owner_token(), key))
+        }) {
+            return Err(LuaError::RuntimeError(format!(
+                "physical capture of {} was lost; stop and restart the script/backend",
+                key.legacy_label()
+            )));
+        }
+        Ok(())
     }
 
     pub(crate) fn mark_lag_switch_touched(&self) {
@@ -534,6 +582,7 @@ fn install_press_function(
                 }
                 return Ok(());
             };
+            context.check_capture_health(Some(device))?;
             device.hold_key(key, false);
             let waited =
                 state.wait_coarse(Duration::from_millis(u64::try_from(delay).unwrap_or_default()));
@@ -609,6 +658,7 @@ fn install_direct_state_api(
         "isKeyPressed",
         lua.create_function(move |lua, value: Value| {
             check_settings_callback(&pressed_context, "isKeyPressed")?;
+            pressed_context.check_capture_health(pressed_device.as_ref())?;
             let key = key_from_value(lua, value)?;
             Ok(pressed_device.as_ref().is_some_and(|device| device.is_pressed(key)))
         })?,
@@ -620,6 +670,7 @@ fn install_direct_state_api(
         "isHotkeyPressed",
         lua.create_function(move |_, (value, option): (Value, Option<Value>)| {
             check_settings_callback(&hotkey_context, "isHotkeyPressed")?;
+            hotkey_context.check_capture_health(hotkey_device.as_ref())?;
             let hotkey = hotkey_from_value(value, "hotkey")?;
             let strict =
                 strict_option(option, hotkey_context.strict_hotkey_matching(), "match mode")?;
@@ -740,6 +791,7 @@ fn install_managed_state_api(
         "isPressed",
         lua.create_function(move |_, (value, option): (Value, Option<Value>)| {
             check_settings_callback(&is_pressed_context, "input.isPressed")?;
+            is_pressed_context.check_capture_health(is_pressed_device.as_ref())?;
             let hotkey = hotkey_from_value(value, "hotkey")?;
             let strict =
                 strict_option(option, is_pressed_context.strict_hotkey_matching(), "match mode")?;
@@ -773,14 +825,170 @@ fn install_managed_state_api(
     )
 }
 
+fn check_capture_scope(context: &ScriptInputContext, name: &str) -> mlua::Result<()> {
+    check_settings_callback(context, name)?;
+    check_cleanup_start(context, name)?;
+    if !context.state.capture_enabled.load(Ordering::Acquire) {
+        return Err(LuaError::RuntimeError(format!("{name} is only available during onExecute")));
+    }
+    Ok(())
+}
+
+fn acquire_script_capture(
+    state: &ExecutionState,
+    context: &ScriptInputContext,
+    device: &Arc<dyn InputDevice>,
+    key: KeyCode,
+) -> mlua::Result<()> {
+    context.check_capture_health(Some(device))?;
+    context.state.capture_requested.store(true, Ordering::Release);
+    let started = Instant::now();
+    loop {
+        state.check_deadline()?;
+        match device.capture_key(context.owner_token(), key) {
+            Ok(()) => {
+                context.captures().insert(key);
+                return state.check_deadline();
+            }
+            Err(error) if error.is_retryable() && started.elapsed() < CAPTURE_START_TIMEOUT => {
+                state.wait_coarse(REPEAT_IDLE_INTERVAL)?;
+            }
+            Err(error) => {
+                if context.captures().is_empty() {
+                    context.state.capture_requested.store(false, Ordering::Release);
+                }
+                return Err(LuaError::RuntimeError(format!("input.capture: {error}")));
+            }
+        }
+    }
+}
+
+fn repeat_duration(lua: &Lua, value: Option<Value>, name: &str) -> mlua::Result<Duration> {
+    let value = match value {
+        None | Some(Value::Nil) => 25,
+        Some(value) => lua
+            .coerce_integer(value)?
+            .ok_or_else(|| LuaError::RuntimeError(format!("{name} must be an integer")))?,
+    };
+    Ok(Duration::from_millis(value.clamp(1, MAX_INPUT_DELAY_MS).cast_unsigned()))
+}
+
+fn wait_while_held(
+    state: &ExecutionState,
+    context: &ScriptInputContext,
+    device: &Arc<dyn InputDevice>,
+    trigger: KeyCode,
+    duration: Duration,
+) -> mlua::Result<bool> {
+    let start = Instant::now();
+    loop {
+        state.check_deadline()?;
+        context.check_capture_health(Some(device))?;
+        if !device.is_pressed(trigger) {
+            return Ok(false);
+        }
+        let remaining = duration.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Ok(true);
+        }
+        state.wait_coarse(remaining.min(REPEAT_POLL_INTERVAL))?;
+    }
+}
+
+fn install_capture_api(
+    lua: &Lua,
+    state: &Arc<ExecutionState>,
+    input: &Table,
+    context: &ScriptInputContext,
+    device: Option<&Arc<dyn InputDevice>>,
+) -> mlua::Result<()> {
+    let capture_context = context.clone();
+    let capture_device = device.cloned();
+    let capture_state = Arc::clone(state);
+    input.set(
+        "capture",
+        lua.create_function(move |lua, key: Value| {
+            check_capture_scope(&capture_context, "input.capture")?;
+            let key = key_from_value(lua, key)?;
+            let device = capture_device.as_ref().ok_or_else(|| {
+                LuaError::RuntimeError("input.capture requires a live input backend".to_owned())
+            })?;
+            acquire_script_capture(&capture_state, &capture_context, device, key)?;
+            Ok(true)
+        })?,
+    )?;
+
+    let repeat_context = context.clone();
+    let repeat_device = device.cloned();
+    let repeat_state = Arc::clone(state);
+    input.set(
+        "repeatWhileHeld",
+        lua.create_function(
+            move |lua,
+                  (trigger, output, hold, interval): (
+                Value,
+                Value,
+                Option<Value>,
+                Option<Value>,
+            )|
+                  -> mlua::Result<()> {
+                check_capture_scope(&repeat_context, "input.repeatWhileHeld")?;
+                let trigger = key_from_value(lua, trigger)?;
+                let output = key_from_value(lua, output)?;
+                if matches!(trigger, KeyCode::MOUSE_WHEEL_UP | KeyCode::MOUSE_WHEEL_DOWN)
+                    || matches!(output, KeyCode::MOUSE_WHEEL_UP | KeyCode::MOUSE_WHEEL_DOWN)
+                {
+                    return Err(LuaError::RuntimeError(
+                        "input.repeatWhileHeld does not accept wheel actions".to_owned(),
+                    ));
+                }
+                if repeat_context.script_hotkey().key() == trigger {
+                    return Err(LuaError::RuntimeError(
+                        "input.repeatWhileHeld requires a separate script activation hotkey"
+                            .to_owned(),
+                    ));
+                }
+                let hold = repeat_duration(lua, hold, "hold duration")?;
+                let interval = repeat_duration(lua, interval, "interval")?;
+                let device = repeat_device.as_ref().ok_or_else(|| {
+                    LuaError::RuntimeError(
+                        "input.repeatWhileHeld requires a live input backend".to_owned(),
+                    )
+                })?;
+                if trigger == output {
+                    acquire_script_capture(&repeat_state, &repeat_context, device, trigger)?;
+                }
+                loop {
+                    repeat_state.check_deadline()?;
+                    repeat_context.check_capture_health(Some(device))?;
+                    if !device.is_pressed(trigger) {
+                        repeat_state.wait_coarse(REPEAT_IDLE_INTERVAL)?;
+                        continue;
+                    }
+                    device.hold_key(output, false);
+                    let still_pressed =
+                        wait_while_held(&repeat_state, &repeat_context, device, trigger, hold);
+                    // Even timeout, capture loss or cancellation must release a synthetic hold.
+                    device.release_key(output, false);
+                    if still_pressed? {
+                        wait_while_held(&repeat_state, &repeat_context, device, trigger, interval)?;
+                    }
+                }
+            },
+        )?,
+    )
+}
+
 fn install_managed_input_table(
     lua: &Lua,
+    state: &Arc<ExecutionState>,
     context: &ScriptInputContext,
     device: Option<&Arc<dyn InputDevice>>,
 ) -> mlua::Result<()> {
     let input = lua.create_table()?;
     install_managed_action_api(lua, &input, context, device)?;
     install_managed_state_api(lua, &input, context, device)?;
+    install_capture_api(lua, state, &input, context, device)?;
     lua.globals().set("input", input)
 }
 
@@ -805,7 +1013,7 @@ pub fn install_input_api(
     install_type_text_api(lua, &vm.state, context, device, logger)?;
     install_direct_action_api(lua, context, device)?;
     install_direct_state_api(lua, context, device)?;
-    install_managed_input_table(lua, context, device)?;
+    install_managed_input_table(lua, &vm.state, context, device)?;
     Ok(())
 }
 
@@ -851,6 +1059,7 @@ mod tests {
     struct FakeInput {
         pressed: Mutex<Vec<KeyCode>>,
         events: Mutex<Vec<Event>>,
+        captured: Mutex<std::collections::BTreeMap<KeyCode, usize>>,
     }
 
     impl FakeInput {
@@ -866,6 +1075,29 @@ mod tests {
     impl KeyState for FakeInput {
         fn is_pressed(&self, key: KeyCode) -> bool {
             self.pressed.lock().expect("pressed lock").contains(&key)
+        }
+
+        fn capture_key(&self, owner: usize, key: KeyCode) -> Result<(), smu_input::InputError> {
+            let mut captures = self.captured.lock().expect("capture lock");
+            if captures.get(&key) == Some(&owner) {
+                return Ok(());
+            }
+            if captures.contains_key(&key) {
+                return Err(smu_input::InputError::new("capture already owned"));
+            }
+            if self.is_pressed(key) {
+                return Err(smu_input::InputError::retryable("release key"));
+            }
+            captures.insert(key, owner);
+            Ok(())
+        }
+
+        fn capture_is_active(&self, owner: usize, key: KeyCode) -> bool {
+            self.captured.lock().expect("capture lock").get(&key) == Some(&owner)
+        }
+
+        fn release_captured_keys(&self, owner: usize) {
+            self.captured.lock().expect("capture lock").retain(|_, value| *value != owner);
         }
     }
 
@@ -892,6 +1124,81 @@ mod tests {
         install_input_api(&vm, context.clone(), Some(input.clone()), None)
             .expect("input API should install");
         (vm, context, input)
+    }
+
+    #[test]
+    fn capture_requires_execution_scope_and_propagates_lease_loss() {
+        let (vm, context, input) = vm_with_input();
+        let error = vm
+            .execute_source("input.capture('E')", "load.lua")
+            .expect_err("capture outside execution");
+        assert!(error.message.contains("only available during onExecute"));
+        context.begin_capture_scope();
+        vm.execute_source("assert(input.capture('E')); assert(input.capture('E'))", "capture.lua")
+            .expect("capture");
+        let key = KeyCode::new(0x45);
+        assert!(input.capture_is_active(context.owner_token(), key));
+        input.press_physical(&[key]);
+        vm.execute_source(
+            "assert(isKeyPressed('E')); pressKey('E', 0); assert(isKeyPressed('E'))",
+            "same-key.lua",
+        )
+        .expect("separate physical state");
+        input.release_captured_keys(context.owner_token());
+        let error = vm.execute_source("isKeyPressed('E')", "lost.lua").expect_err("lease loss");
+        assert!(error.message.contains("physical capture of E was lost"));
+        let device: Arc<dyn InputDevice> = input;
+        context.end_capture_scope(Some(&device));
+        assert!(!context.has_capture_activity());
+    }
+
+    #[test]
+    fn repeat_while_held_releases_early_and_on_cancel() {
+        let (vm, context, input) = vm_with_input();
+        context.begin_capture_scope();
+        let owner = context.owner_token();
+        let key = KeyCode::new(0x45);
+        let stop = vm.stop_handle();
+        let worker = Arc::clone(&input);
+        let thread = std::thread::spawn(move || {
+            let wait_for = |predicate: &dyn Fn() -> bool| {
+                let end = Instant::now() + Duration::from_secs(2);
+                while !predicate() {
+                    assert!(Instant::now() < end, "test input transition timed out");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            wait_for(&|| worker.capture_is_active(owner, key));
+            worker.press_physical(&[key]);
+            wait_for(&|| worker.events().len() == 1);
+            let released = Instant::now();
+            worker.press_physical(&[]);
+            wait_for(&|| worker.events().len() == 2);
+            let release_latency = released.elapsed();
+            assert!(
+                release_latency < Duration::from_millis(100),
+                "release latency: {release_latency:?}"
+            );
+            std::thread::sleep(Duration::from_millis(35));
+            assert_eq!(worker.events().len(), 2);
+            worker.press_physical(&[key]);
+            wait_for(&|| worker.events().len() == 3);
+            stop.request_cancel();
+            release_latency
+        });
+        let error = vm
+            .execute_source("input.repeatWhileHeld('E','E',500,25)", "repeat.lua")
+            .expect_err("cancel");
+        assert_eq!(error.kind, LuaExecutionErrorKind::Cancelled);
+        let release_latency = thread.join().expect("input worker");
+        eprintln!("repeatWhileHeld observed physical-release latency: {release_latency:?}");
+        assert_eq!(
+            input.events(),
+            [Event::Hold(key), Event::Release(key), Event::Hold(key), Event::Release(key)]
+        );
+        let device: Arc<dyn InputDevice> = input;
+        context.end_capture_scope(Some(&device));
+        assert!(!device.capture_is_active(owner, key));
     }
 
     #[test]

@@ -15,6 +15,8 @@ pub mod macos;
 pub mod windows;
 #[cfg(target_os = "linux")]
 pub use linux_permissions::{LinuxInputPermissionStatus, linux_input_permission_status};
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
+mod capture;
 pub mod diagnostics;
 pub mod state;
 pub mod text;
@@ -241,23 +243,37 @@ pub(crate) fn windows_normalize_absolute_coordinate(
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InputError(String);
+pub struct InputError {
+    message: String,
+    retryable: bool,
+}
 
 impl InputError {
     #[must_use]
     pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
+        Self { message: message.into(), retryable: false }
+    }
+
+    /// A temporary physical-input condition (e.g. a held key).
+    #[must_use]
+    pub fn retryable(message: impl Into<String>) -> Self {
+        Self { message: message.into(), retryable: true }
+    }
+
+    #[must_use]
+    pub const fn is_retryable(&self) -> bool {
+        self.retryable
     }
 
     #[must_use]
     pub fn message(&self) -> &str {
-        &self.0
+        &self.message
     }
 }
 
 impl std::fmt::Display for InputError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(&self.message)
     }
 }
 
