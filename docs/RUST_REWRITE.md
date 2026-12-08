@@ -1060,6 +1060,36 @@ magic constants. Pixel parity is the requirement, not preservation of the old im
   Accessibility authorization. Native GUI/input authorization and full
   end-to-end hotkey testing remain separate from this backend verification.
 
+## December 7 native macOS hotkey-to-kernel verification
+
+The ARM64 release build at `1bc7de9` was approved in Accessibility using the
+single native consent flow; the user confirmed live approval without a duplicate
+dialog or manual application selection. The event tap and Freeze controller were
+observed running. A disposable, separately approved test driver submitted untagged
+CoreGraphics F15 key-down/up events and timed from event submission to kernel
+process-status confirmation (`proc_pidinfo(PROC_PIDTBSDINFO)`, monotonic raw
+clock). The isolated profile selected the real native Roblox Player process,
+used hold mode with foreground gating disabled, and kept other macros disabled.
+Each state transition was followed by an 8 ms dwell.
+
+| Run | Transition | Minimum (ms) | Median (ms) | P95 (ms) | P99 (ms) | Maximum (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 300/300 cycles | Suspend | 0.5290 | 1.7344 | 10.1345 | 14.9291 | 25.7585 |
+| 300/300 cycles | Resume | 0.6224 | 1.5220 | 10.6060 | 13.8863 | 30.1431 |
+| 1,000/1,000 cycles | Suspend | 0.5598 | 1.2920 | 10.0797 | 13.5838 | 29.9525 |
+| 1,000/1,000 cycles | Resume | 0.6007 | 1.4644 | 10.1100 | 13.9053 | 22.6655 |
+
+All 1,300 cycles completed; Roblox was resumed after testing. The benchmark
+includes synthetic CoreGraphics event delivery, event-tap handling, controller
+scheduling, process control, and kernel-status observation. It excludes hardware
+key-switch latency and display presentation. Percentiles use the sorted sample
+at floor((n-1)*p/100). The native process backend's earlier approximately 39 us
+median indicates that optimizing process signals alone will not resolve the
+approximately 10 ms end-to-end P95. Input delivery and controller scheduling
+require separate instrumentation before attributing the tail latency. The
+temporary driver is not part of the project or release; its source and executable
+remain outside the repository.
+
 ## Release cutover readiness
 
 Application-code parity is complete enough that the remaining work is release promotion rather than another
