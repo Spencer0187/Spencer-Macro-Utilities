@@ -67,11 +67,7 @@ pub enum ShellAction {
     #[cfg(target_os = "macos")]
     RequestMacosAccessibilityPermission,
     #[cfg(target_os = "macos")]
-    RequestMacosScreenRecordingPermission,
-    #[cfg(target_os = "macos")]
     ResetMacosPermissionEntries,
-    #[cfg(target_os = "macos")]
-    RestartMacosAndCheckPermissions,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     PersistNotificationSuppression,
     #[cfg(target_os = "linux")]
@@ -1287,7 +1283,7 @@ fn render_windows_admin_modal(ui: &Ui, state: &mut ShellState) -> Option<ShellAc
 #[cfg(target_os = "macos")]
 fn render_macos_permission_setup_modal(ui: &Ui, state: &ShellState) -> Option<ShellAction> {
     let status = &state.macos_permission_setup;
-    let setup_required = status.permissions_required() || status.restart_required;
+    let setup_required = status.permissions_required() || !state.platform_input_ready;
     if !setup_required {
         if let Some(_popup) = ui
             .begin_modal_popup_config(crate::macos_permission_setup::TITLE)
@@ -1306,50 +1302,21 @@ fn render_macos_permission_setup_modal(ui: &Ui, state: &ShellState) -> Option<Sh
         .flags(WindowFlags::ALWAYS_AUTO_RESIZE)
         .begin()?;
 
-    ui.text_wrapped(
-        "macOS requires Accessibility for macro input and Screen Recording for pixel reads.",
-    );
-    if !status.permissions_required() && status.restart_required {
-        ui.text_wrapped("macOS permissions are granted. Restart SMU to activate macro input.");
-    } else if !status.summary.is_empty() {
-        ui.text_wrapped(&status.summary);
+    ui.text_wrapped("Accessibility is required for global keyboard and mouse input.");
+    ui.text_wrapped(&status.summary);
+    if status.accessibility_granted && !state.platform_input_ready {
+        ui.text_wrapped("Waiting for the macOS input service to initialize...");
     }
-    ui.text_wrapped(
-        "After changing a Privacy & Security setting, restart SMU so macOS reports the new state.",
-    );
-    crate::parity::separator(ui);
-
-    ui.text(format!(
-        "Accessibility: {}",
-        if status.accessibility_granted { "Granted" } else { "Missing" }
-    ));
-    ui.text(format!(
-        "Screen Recording for pixel reads: {}",
-        if status.screen_recording_granted { "Granted" } else { "Missing" }
-    ));
-
     if !status.details.is_empty() {
         crate::parity::separator(ui);
         ui.text_wrapped(&status.details);
     }
-
     crate::parity::separator(ui);
     if !status.accessibility_granted && ui.button("Open Accessibility Settings") {
         return Some(ShellAction::RequestMacosAccessibilityPermission);
     }
-    if !status.screen_recording_granted {
-        if !status.accessibility_granted {
-            ui.same_line();
-        }
-        if ui.button("Request Screen Recording Permission") {
-            return Some(ShellAction::RequestMacosScreenRecordingPermission);
-        }
-    }
-    if ui.button("Reset macOS Permission Entries") {
+    if ui.button("Reset Accessibility Entry") {
         return Some(ShellAction::ResetMacosPermissionEntries);
-    }
-    if ui.button("Restart & Check Permissions") {
-        return Some(ShellAction::RestartMacosAndCheckPermissions);
     }
 
     if !status.action_message.is_empty() {

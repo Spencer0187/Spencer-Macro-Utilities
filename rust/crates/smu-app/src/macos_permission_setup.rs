@@ -1,14 +1,13 @@
 use std::path::{Path, PathBuf};
 
 pub const TITLE: &str = "macOS Input Permissions";
+#[cfg(test)]
 const SMU_BUNDLE_IDENTIFIER: &str = "com.spencer0187.smu";
 const PERMISSION_REPAIR_MARKER: &str = "macos-permissions-may-need-repair";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MacosPermissionSetupStatus {
-    pub restart_required: bool,
     pub accessibility_granted: bool,
-    pub screen_recording_granted: bool,
     pub summary: String,
     pub details: String,
     pub action_message: String,
@@ -17,45 +16,31 @@ pub struct MacosPermissionSetupStatus {
 impl MacosPermissionSetupStatus {
     #[must_use]
     pub const fn permissions_required(&self) -> bool {
-        !(self.accessibility_granted && self.screen_recording_granted)
+        !self.accessibility_granted
     }
 }
 
 fn status_from_permissions(
     accessibility_granted: bool,
-    screen_recording_granted: bool,
     permission_repair_recommended: bool,
     action_message: String,
 ) -> MacosPermissionSetupStatus {
-    let permissions_required = !(accessibility_granted && screen_recording_granted);
-    let summary = if permissions_required {
-        "Grant Accessibility and Screen Recording, then restart SMU.".to_owned()
+    let summary = if accessibility_granted {
+        "Accessibility is granted.".to_owned()
     } else {
-        "macOS permissions are configured.".to_owned()
+        "Enable Accessibility for global macro input. SMU will continue automatically.".to_owned()
     };
-    let mut details = format!(
-        "Accessibility for macro input: {}\nScreen Recording for Lua pixel reads: {}",
-        if accessibility_granted { "Granted" } else { "Missing" },
-        if screen_recording_granted { "Granted" } else { "Missing" }
-    );
-    if permissions_required {
-        details.push_str(
-            "\n\nIf System Settings already shows SMU enabled but this still says Missing, use Reset macOS Permission Entries below, approve the current app again, and restart SMU.",
-        );
-    }
+    let mut details = if accessibility_granted {
+        String::new()
+    } else {
+        "If SMU is already enabled in System Settings, reset its Accessibility entry and approve the current app again.".to_owned()
+    };
     if permission_repair_recommended {
         details.push_str(
             "\n\nSMU was just updated. If permissions do not work after this launch, reset the macOS permission entries and approve SMU again.",
         );
     }
-    MacosPermissionSetupStatus {
-        restart_required: false,
-        accessibility_granted,
-        screen_recording_granted,
-        summary,
-        details,
-        action_message,
-    }
+    MacosPermissionSetupStatus { accessibility_granted, summary, details, action_message }
 }
 
 fn permission_repair_marker_path(home: &Path) -> PathBuf {
@@ -72,18 +57,15 @@ fn app_bundle_from_executable(executable: &Path) -> Option<PathBuf> {
 #[cfg(target_os = "macos")]
 mod platform {
     use super::{
-        MacosPermissionSetupStatus, Path, PathBuf, SMU_BUNDLE_IDENTIFIER,
-        app_bundle_from_executable, permission_repair_marker_path, status_from_permissions,
+        MacosPermissionSetupStatus, Path, PathBuf, app_bundle_from_executable,
+        permission_repair_marker_path, status_from_permissions,
     };
-    use smu_display::macos::{
-        accessibility_trusted, request_accessibility_permission,
-        request_screen_recording_permission, screen_recording_trusted,
-    };
+    use smu_display::macos::{accessibility_trusted, request_accessibility_permission};
     use std::fs;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
 
     fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         match mutex.lock() {
@@ -120,17 +102,21 @@ mod platform {
         open_settings_pane("Privacy_Accessibility")
     }
 
-    fn open_screen_recording_settings() -> bool {
-        open_settings_pane("Privacy_ScreenCapture")
-    }
-
-    fn open_privacy_security_settings() -> bool {
-        open_settings_pane("Privacy")
-    }
-
     fn reset_tcc_service(service: &str) -> Result<(), String> {
+        let bundle = current_app_bundle_path()?;
+        let output = Command::new("/usr/libexec/PlistBuddy")
+            .arg("-c")
+            .arg("Print CFBundleIdentifier")
+            .arg(bundle.join("Contents/Info.plist"))
+            .output()
+            .map_err(|error| format!("Could not read the current bundle identity: {error}"))?;
+        let identifier = String::from_utf8_lossy(&output.stdout);
+        let identifier = identifier.trim();
+        if !output.status.success() || identifier.is_empty() {
+            return Err("Could not resolve the current bundle identity.".to_owned());
+        }
         let status = Command::new("/usr/bin/tccutil")
-            .args(["reset", service, SMU_BUNDLE_IDENTIFIER])
+            .args(["reset", service, identifier])
             .status()
             .map_err(|error| format!("Failed to launch tccutil for {service}: {error}"))?;
         if status.success() {
@@ -155,30 +141,11 @@ mod platform {
         })
     }
 
-    fn relaunch_current_app() -> Result<(), String> {
-        let bundle = current_app_bundle_path()?;
-        let status =
-            Command::new("/usr/bin/open").arg("-n").arg(bundle).status().map_err(|error| {
-                format!("Could not relaunch SMU through /usr/bin/open: {error}")
-            })?;
-        if status.success() {
-            return Ok(());
-        }
-        if let Some(code) = status.code() {
-            return Err(format!("/usr/bin/open -n exited with code {code}."));
-        }
-        if let Some(signal) = status.signal() {
-            return Err(format!("/usr/bin/open -n was terminated by signal {signal}."));
-        }
-        Err("/usr/bin/open -n did not complete successfully.".to_owned())
-    }
-
     #[derive(Debug)]
     pub struct MacosPermissionSetupService {
         status: Mutex<MacosPermissionSetupStatus>,
+        next_check: Mutex<Instant>,
         permission_repair_recommended: bool,
-        restart_required: AtomicBool,
-        restart_requested: AtomicBool,
     }
 
     impl MacosPermissionSetupService {
@@ -187,111 +154,73 @@ mod platform {
             let permission_repair_recommended = consume_permission_repair_marker();
             let status = status_from_permissions(
                 accessibility_trusted(),
-                screen_recording_trusted(),
                 permission_repair_recommended,
                 String::new(),
             );
             Self {
                 status: Mutex::new(status),
+                next_check: Mutex::new(Instant::now()),
                 permission_repair_recommended,
-                restart_required: AtomicBool::new(false),
-                restart_requested: AtomicBool::new(false),
             }
         }
 
         fn refresh_with_message(&self, action_message: String) {
             *lock(&self.status) = status_from_permissions(
                 accessibility_trusted(),
-                screen_recording_trusted(),
                 self.permission_repair_recommended,
                 action_message,
             );
         }
 
+        /// Refresh Accessibility without prompting, at most twice per second.
         #[must_use]
         pub fn prepare(&self) -> MacosPermissionSetupStatus {
-            let mut status = lock(&self.status).clone();
-            status.restart_required = self.restart_required.load(Ordering::Acquire);
-            status
-        }
-
-        pub fn require_restart_for_runtime(&self) {
-            self.restart_required.store(true, Ordering::Release);
+            let due = {
+                let mut next_check = lock(&self.next_check);
+                let now = Instant::now();
+                if now >= *next_check {
+                    *next_check = now + Duration::from_millis(500);
+                    true
+                } else {
+                    false
+                }
+            };
+            if due {
+                let mut status = lock(&self.status);
+                let trusted = accessibility_trusted();
+                if status.accessibility_granted != trusted {
+                    *status = status_from_permissions(
+                        trusted,
+                        self.permission_repair_recommended,
+                        String::new(),
+                    );
+                }
+            }
+            lock(&self.status).clone()
         }
 
         pub fn request_accessibility(&self) {
             let trusted = request_accessibility_permission();
-            let now_trusted = trusted || accessibility_trusted();
-            let message = if now_trusted {
-                "Accessibility permission is granted. Restart and check permissions.".to_owned()
+            let message = if trusted || accessibility_trusted() {
+                "Accessibility is granted.".to_owned()
             } else if open_accessibility_settings() {
-                "Accessibility permission requested. Approve SMU, then restart and check permissions."
-                    .to_owned()
+                "Enable SMU in Accessibility. This window will close automatically.".to_owned()
             } else {
-                "macOS could not open Accessibility settings automatically.".to_owned()
-            };
-            self.refresh_with_message(message);
-        }
-
-        pub fn request_screen_recording(&self) {
-            if screen_recording_trusted() {
-                self.refresh_with_message(
-                    "Screen Recording permission is already granted.".to_owned(),
-                );
-                return;
-            }
-            let trusted = request_screen_recording_permission();
-            let now_trusted = trusted || screen_recording_trusted();
-            let message = if now_trusted {
-                "Screen Recording permission is granted. Restart and check permissions.".to_owned()
-            } else if open_screen_recording_settings() {
-                "Screen Recording settings opened. Approve SMU, then restart and check permissions."
+                "Open System Settings > Privacy & Security > Accessibility to approve SMU."
                     .to_owned()
-            } else {
-                "macOS could not open Screen Recording settings automatically.".to_owned()
             };
             self.refresh_with_message(message);
         }
 
         pub fn reset_permission_entries(&self) {
-            let accessibility = reset_tcc_service("Accessibility");
-            let screen_recording = reset_tcc_service("ScreenCapture");
-            let message = if accessibility.is_ok() && screen_recording.is_ok() {
-                let _ = open_privacy_security_settings();
-                "macOS privacy entries for SMU were reset. Re-enable Accessibility and Screen Recording, then restart SMU."
-                    .to_owned()
-            } else {
-                let mut message = "Could not reset every macOS privacy entry.".to_owned();
-                if let Err(error) = accessibility {
-                    message.push_str(" Accessibility: ");
-                    message.push_str(&error);
+            let message = match reset_tcc_service("Accessibility") {
+                Ok(()) => {
+                    let _ = open_accessibility_settings();
+                    "Accessibility entry reset. Approve SMU again.".to_owned()
                 }
-                if let Err(error) = screen_recording {
-                    message.push_str(" Screen Recording: ");
-                    message.push_str(&error);
-                }
-                message
+                Err(error) => format!("Could not reset the Accessibility entry: {error}"),
             };
             self.refresh_with_message(message);
-        }
-
-        pub fn restart_and_check(&self) {
-            match relaunch_current_app() {
-                Ok(()) => {
-                    self.refresh_with_message("Restarting SMU...".to_owned());
-                    self.restart_requested.store(true, Ordering::Release);
-                }
-                Err(error) => {
-                    self.refresh_with_message(format!(
-                        "Could not restart SMU automatically. Quit and reopen the app. {error}"
-                    ));
-                }
-            }
-        }
-
-        #[must_use]
-        pub fn restart_requested(&self) -> bool {
-            self.restart_requested.load(Ordering::Acquire)
         }
     }
 
@@ -316,16 +245,21 @@ mod tests {
     }
 
     #[test]
-    fn status_matches_cpp_permission_summary_and_repair_details() {
-        let status = status_from_permissions(false, true, true, "action".to_owned());
+    fn status_explains_accessibility_only_and_repair_details() {
+        let status = status_from_permissions(false, true, "action".to_owned());
         assert!(status.permissions_required());
         assert!(!status.accessibility_granted);
-        assert!(status.screen_recording_granted);
-        assert_eq!(status.summary, "Grant Accessibility and Screen Recording, then restart SMU.");
-        assert!(status.details.contains("Accessibility for macro input: Missing"));
-        assert!(status.details.contains("Screen Recording for Lua pixel reads: Granted"));
+        assert!(status.summary.contains("continue automatically"));
+        assert!(!status.details.contains("Screen Recording"));
         assert!(status.details.contains("SMU was just updated."));
         assert_eq!(status.action_message, "action");
+    }
+
+    #[test]
+    fn accessibility_alone_is_sufficient_for_startup() {
+        let status = status_from_permissions(true, false, String::new());
+        assert!(!status.permissions_required());
+        assert!(!status.summary.contains("Screen Recording"));
     }
 
     #[test]

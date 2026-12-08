@@ -158,7 +158,7 @@ The rewrite may improve internals aggressively. Compatibility tests decide wheth
   redirect policy, 60-second timeout, 512 MiB limit, and GitHub updater headers. macOS now reuses that hardened
   transport with the legacy 15-second metadata / 120-second file timeout profile; `smu-app` now composes that
   manifest-driven check in its always-present macOS platform service, so update status/manual-release actions work
-  even when Accessibility or Screen Recording permission keeps macro input disabled. A read-only macOS install-eligibility slice also resolves the
+  even when Accessibility permission keeps macro input disabled. A read-only macOS install-eligibility slice also resolves the
   enclosing `.app`, rejects mounted-DMG/symlink launches, requires `codesign --verify --deep --strict` plus a
   non-empty extracted leaf certificate, requires the app's containing folder to be owned by the current user,
   rejects group/world-writable mode bits and any macOS extended ACL on that folder (with the sticky-directory
@@ -409,16 +409,14 @@ The rewrite may improve internals aggressively. Compatibility tests decide wheth
   missing-input-backend `pressKey` / `clickMouse` / `typeText` attempts, unknown worker panics, and overlong manager
   shutdowns enter the thread-safe warning queue and are drained into the existing warning-toast path on the UI
   thread; Force Stop retains the C++ info-level cancellation message.
-  Native input/state and the shared script-hotkey runtime
-  start only when both Accessibility and Screen Recording are already trusted. macOS now also has the C++-style
-  recovery modal and app-layer permission service: it prompts/opens the Accessibility and Screen Recording panes,
-  resets the `Accessibility`/`ScreenCapture` TCC entries for `com.spencer0187.smu`, consumes the updater helper's
-  `macos-permissions-may-need-repair` marker, and relaunches the resolved `.app` through `/usr/bin/open -n` only
-  after that command succeeds. Because Rust script/controller capabilities are composed at startup, a launch that
-  began with missing privacy permission keeps an explicit restart-required state even if macOS reports both grants
-  later in the same session; the modal then stays open with a restart-to-activate message rather than falsely
-  claiming live input is already wired. The same composed input facade feeds the built-in keybind editor, and
-  shutdown stops script runtime before the event-tap/injector pair. The
+  Native input/state and the shared script-hotkey runtime now depend only on Accessibility.
+  The permission service polls trust every 500 ms; upon live authorization the event tap and
+  injector initialize, the built-in and imported-script hotkey controllers start, and the modal
+  closes without a restart. The repair action resets only the currently running bundle's
+  Accessibility TCC entry. Screen Recording is requested only when a Lua pixel API actually
+  executes, at most once per launch; an unapproved read fails with instructions to approve
+  Screen Recording and quit/reopen before rerunning the script. The same composed input facade
+  feeds the built-in keybind editor, and shutdown stops script runtime before the event-tap/injector pair. The
   shared controller model modules compile on macOS because the cross-platform UI/profile layer references their
   settings types. With native input ready, macOS now starts the same 15 shared built-in controllers exercised by
   the C++ `MacroRuntime`—Freeze, Item Desync, Press Key, Wallhop, Walless LHJ, Speedglitch, HHJ, Floor Bounce,

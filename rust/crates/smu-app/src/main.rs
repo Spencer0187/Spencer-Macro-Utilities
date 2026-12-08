@@ -1047,7 +1047,7 @@ impl LinuxPlatformServices {
 #[cfg(target_os = "macos")]
 struct MacosPlatformServices {
     input: Arc<MacosInputDevice>,
-    input_ready: bool,
+    next_input_attempt: std::cell::Cell<Instant>,
     prepared_cursor_movement: AtomicBool,
     display: Arc<MacosDisplayCapture>,
     process: Arc<MacosProcessService>,
@@ -1064,39 +1064,15 @@ impl MacosPlatformServices {
         let display = Arc::new(MacosDisplayCapture::new());
         let process = Arc::new(MacosProcessService::new());
         let permission_setup = macos_permission_setup::MacosPermissionSetupService::new();
-        let permission_status = permission_setup.prepare();
-        let accessibility_ready = permission_status.accessibility_granted;
-        let screen_recording_ready = permission_status.screen_recording_granted;
-        if !(accessibility_ready && screen_recording_ready) {
-            permission_setup.require_restart_for_runtime();
+        if permission_setup.prepare().accessibility_granted
+            && let Err(error) = input.init()
+        {
+            shell_state.push_warning(format!("macOS input initialization failed: {error}"));
         }
-        let input_ready = if accessibility_ready && screen_recording_ready {
-            match input.init() {
-                Ok(()) => true,
-                Err(error) => {
-                    shell_state.push_warning(format!("macOS input initialization failed: {error}"));
-                    false
-                }
-            }
-        } else {
-            let mut missing = Vec::new();
-            if !accessibility_ready {
-                missing.push("Accessibility");
-            }
-            if !screen_recording_ready {
-                missing.push("Screen Recording");
-            }
-            shell_state.push_warning(format!(
-                "macOS macro input is disabled until {} permission{} granted. Imported scripts can still use process/display APIs that do not require unavailable permissions.",
-                missing.join(" and "),
-                if missing.len() == 1 { " is" } else { "s are" }
-            ));
-            false
-        };
         let update_service = updater_service::UpdateService::new(app_version(), updates_enabled);
         Self {
             input,
-            input_ready,
+            next_input_attempt: std::cell::Cell::new(Instant::now()),
             prepared_cursor_movement: AtomicBool::new(saved_cursor_movement),
             display,
             process,
@@ -1109,9 +1085,18 @@ impl MacosPlatformServices {
         let cursor_movement = self.input.direct_cursor_movement();
         self.prepared_cursor_movement.store(cursor_movement, Ordering::Release);
         shell_state.set_macos_cursor_movement(cursor_movement);
-        shell_state
-            .set_macos_permission_setup_status(self.permission_setup.prepare(), self.input_ready);
-        if self.input_ready && shell_state.keybind_input_poll_needed() {
+        let status = self.permission_setup.prepare();
+        let now = Instant::now();
+        if status.accessibility_granted
+            && !self.input.is_initialized()
+            && now >= self.next_input_attempt.get()
+        {
+            self.next_input_attempt.set(now + Duration::from_millis(500));
+            let _ = self.input.init();
+        }
+        let input_ready = status.accessibility_granted && self.input.is_initialized();
+        shell_state.set_macos_permission_setup_status(status, input_ready);
+        if input_ready && shell_state.keybind_input_poll_needed() {
             let input = keybind::InputSnapshot::capture(
                 self.input.as_ref(),
                 shell_state.keybind_capture_active(),
@@ -1140,14 +1125,8 @@ impl MacosPlatformServices {
             Some(shell::ShellAction::RequestMacosAccessibilityPermission) => {
                 self.permission_setup.request_accessibility();
             }
-            Some(shell::ShellAction::RequestMacosScreenRecordingPermission) => {
-                self.permission_setup.request_screen_recording();
-            }
             Some(shell::ShellAction::ResetMacosPermissionEntries) => {
                 self.permission_setup.reset_permission_entries();
-            }
-            Some(shell::ShellAction::RestartMacosAndCheckPermissions) => {
-                self.permission_setup.restart_and_check();
             }
             Some(shell::ShellAction::CheckUpdatesFromSettings) => {
                 self.update_service.start_check(true);
@@ -1179,7 +1158,7 @@ impl MacosPlatformServices {
     }
 
     fn update_restart_requested(&self) -> bool {
-        self.permission_setup.restart_requested() || self.update_service.restart_requested()
+        self.update_service.restart_requested()
     }
 
     fn shutdown(&self) {
@@ -1633,12 +1612,8 @@ fn start_macos_script_app(
     let mut config = ScriptManagerConfig::new(app_version());
     config.process_selector = selector;
     config.take_all_process_ids = take_all_process_ids;
-    let input: Option<Arc<dyn smu_input::InputDevice>> = if platform.input_ready {
-        let input: Arc<dyn smu_input::InputDevice> = platform.input.clone();
-        Some(input)
-    } else {
-        None
-    };
+    // The same input service becomes usable when the event tap is initialized live.
+    let input: Option<Arc<dyn smu_input::InputDevice>> = Some(platform.input.clone());
     let display: Arc<dyn smu_display::DisplayCapture> = platform.display.clone();
     let discovery: Arc<dyn smu_process::ProcessDiscovery> = platform.process.clone();
     let control: Arc<dyn smu_process::ProcessControl> = platform.process.clone();
@@ -2265,7 +2240,7 @@ struct MacosBuiltinRuntimeServices {
 impl MacosBuiltinRuntimeServices {
     #[allow(clippy::too_many_lines)] // Cross-module dependency composition is intentionally centralized.
     fn new(shell_state: &shell::ShellState, platform: &MacosPlatformServices) -> Option<Self> {
-        if !platform.input_ready {
+        if !platform.input.is_initialized() {
             return None;
         }
         let input: Arc<dyn smu_input::InputDevice> = platform.input.clone();
@@ -2438,7 +2413,7 @@ fn start_macos_script_runtime(
     shell_state: &shell::ShellState,
     platform: &MacosPlatformServices,
 ) -> Option<script_runtime::ScriptRuntimeController> {
-    if !platform.input_ready {
+    if !platform.input.is_initialized() {
         return None;
     }
     let input: Arc<dyn smu_input::KeyState> = platform.input.clone();
@@ -3221,7 +3196,9 @@ struct UiLoopContext<'a> {
     #[cfg(target_os = "macos")]
     macos_platform: &'a MacosPlatformServices,
     #[cfg(target_os = "macos")]
-    macos_builtin_runtime: Option<&'a MacosBuiltinRuntimeServices>,
+    macos_builtin_runtime: &'a mut Option<MacosBuiltinRuntimeServices>,
+    #[cfg(target_os = "macos")]
+    macos_script_runtime: &'a mut Option<script_runtime::ScriptRuntimeController>,
     #[cfg(target_os = "windows")]
     windows_lag_switch: &'a mut WindowsLagSwitchServices,
     #[cfg(target_os = "windows")]
@@ -3456,6 +3433,8 @@ fn run_ui_loop(context: UiLoopContext<'_>) -> Result<(), Box<dyn std::error::Err
         macos_platform,
         #[cfg(target_os = "macos")]
         macos_builtin_runtime,
+        #[cfg(target_os = "macos")]
+        macos_script_runtime,
         #[cfg(target_os = "windows")]
         windows_lag_switch,
         #[cfg(target_os = "windows")]
@@ -3504,7 +3483,19 @@ fn run_ui_loop(context: UiLoopContext<'_>) -> Result<(), Box<dyn std::error::Err
         #[cfg(target_os = "linux")]
         linux_services.prepare_shell(shell_state);
         #[cfg(target_os = "macos")]
-        macos_platform.prepare_shell(shell_state);
+        {
+            macos_platform.prepare_shell(shell_state);
+            if macos_platform.input.is_initialized() {
+                if macos_builtin_runtime.is_none() {
+                    *macos_builtin_runtime =
+                        MacosBuiltinRuntimeServices::new(shell_state, macos_platform);
+                }
+                if macos_script_runtime.is_none() {
+                    *macos_script_runtime =
+                        start_macos_script_runtime(script_app, shell_state, macos_platform);
+                }
+            }
+        }
         #[cfg(target_os = "windows")]
         windows_builtin_runtime.prepare_shell(shell_state);
         #[cfg(target_os = "windows")]
@@ -3532,13 +3523,15 @@ fn run_ui_loop(context: UiLoopContext<'_>) -> Result<(), Box<dyn std::error::Err
         if handle_windows_privileged_shell_action(shell_action.as_ref(), shell_state) {
             break 'main;
         }
+        #[cfg(target_os = "macos")]
+        let portable_script_runtime = macos_script_runtime.as_ref().or(portable_script_runtime);
         finish_shared_shell_frame(window, script_app, portable_script_runtime, shell_state);
         #[cfg(target_os = "linux")]
         linux_services.finish_shell(shell_action.as_ref(), shell_state, window);
         #[cfg(target_os = "macos")]
         {
             macos_platform.finish_shell(shell_action.as_ref(), shell_state);
-            if let Some(runtime) = macos_builtin_runtime {
+            if let Some(runtime) = macos_builtin_runtime.as_ref() {
                 runtime.finish_shell(shell_state);
             }
         }
@@ -3758,7 +3751,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let windows_builtin_runtime =
         WindowsBuiltinRuntimeServices::new(&shell_state, &windows_platform, parity_case.is_none());
     #[cfg(target_os = "macos")]
-    let macos_builtin_runtime = MacosBuiltinRuntimeServices::new(&shell_state, &macos_platform);
+    let mut macos_builtin_runtime = MacosBuiltinRuntimeServices::new(&shell_state, &macos_platform);
     #[cfg(target_os = "windows")]
     let portable_script_app = start_windows_script_app(
         Arc::clone(&saved_settings),
@@ -3780,13 +3773,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let portable_script_runtime =
         start_portable_script_runtime(script_app, &shell_state, &windows_platform);
     #[cfg(target_os = "macos")]
-    let portable_script_runtime =
+    let mut portable_script_runtime =
         start_macos_script_runtime(script_app, &shell_state, &macos_platform);
     #[cfg(all(not(target_os = "linux"), not(target_os = "windows"), not(target_os = "macos")))]
     let portable_script_runtime = start_portable_script_runtime(script_app, &shell_state);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let portable_script_runtime_ref = None;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let portable_script_runtime_ref = portable_script_runtime.as_ref();
     run_ui_loop(UiLoopContext {
         events: &mut events,
@@ -3805,7 +3798,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(target_os = "macos")]
         macos_platform: &macos_platform,
         #[cfg(target_os = "macos")]
-        macos_builtin_runtime: macos_builtin_runtime.as_ref(),
+        macos_builtin_runtime: &mut macos_builtin_runtime,
+        #[cfg(target_os = "macos")]
+        macos_script_runtime: &mut portable_script_runtime,
         #[cfg(target_os = "windows")]
         windows_lag_switch: &mut windows_lag_switch,
         #[cfg(target_os = "windows")]

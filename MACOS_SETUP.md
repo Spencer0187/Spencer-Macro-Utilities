@@ -37,9 +37,9 @@ SMU cannot grant macOS privacy permissions itself. Use the in-app macOS permissi
 - Screen Recording is required for Lua `getPixelColor()` and `getPixelRect()` display reads.
 - Automation and Apple Events are not used by this backend.
 
-After granting a permission, return to SMU and click Restart & Check Permissions.
+After granting Accessibility, SMU automatically rechecks it every 500 ms and starts macro input without a restart. Screen Recording is not requested at startup: the first script pixel read requests it if needed. After approving Screen Recording, quit and reopen SMU, then rerun the script.
 
-If SMU says a permission is missing even though System Settings shows an enabled old SMU entry, click Reset macOS Permission Entries in the in-app permission setup screen. SMU will run the supported `tccutil reset Accessibility com.spencer0187.smu` and `tccutil reset ScreenCapture com.spencer0187.smu` commands, then you can approve the current app again and restart.
+If Accessibility is missing even though System Settings shows an enabled old SMU entry, click Reset Accessibility Entry in the setup screen. SMU resets only its Accessibility entry, then you can approve the current app again. For stale Screen Recording permissions, repair the app entry in System Settings and restart SMU before running a pixel-reading script.
 
 ## Installing GitHub Releases
 
@@ -49,8 +49,8 @@ Because releases are not Apple Developer ID signed or notarized, macOS will warn
 2. Drag `Spencer Macro Utilities.app` to Applications.
 3. Eject the dmg if you used it, then try to open `Spencer Macro Utilities.app` from Applications.
 4. Open System Settings > Privacy & Security and choose Open Anyway for SMU.
-5. Grant Accessibility and Screen Recording from the in-app setup flow.
-6. Click Restart & Check Permissions.
+5. Grant Accessibility from the in-app setup flow.
+6. SMU will continue automatically; grant Screen Recording only if a script needs pixel reads, then restart SMU.
 
 SMU refuses to start macro execution from a read-only mounted dmg or from macOS App Translocation and shows install guidance instead. A normal writable app copy on an external volume is not rejected by this install-location check.
 

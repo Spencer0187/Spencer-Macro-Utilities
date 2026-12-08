@@ -23,8 +23,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const SCREEN_CAPTURE_CACHE_DURATION: Duration = Duration::from_millis(16);
-const SCREEN_RECORDING_PERMISSION_REASON: &str =
-    "macOS Screen Recording permission is required before SMU can read screen pixels.";
+const SCREEN_RECORDING_PERMISSION_REASON: &str = "Screen Recording is required for this script. Enable SMU in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen SMU before rerunning the script.";
 const ACCESSIBILITY_PERMISSION_REASON: &str =
     "macOS Accessibility permission is required to move the global cursor.";
 
@@ -282,6 +281,7 @@ impl ScreenPixelSampler {
 #[derive(Default)]
 pub struct MacosDisplayCapture {
     sampler: Mutex<ScreenPixelSampler>,
+    screen_recording_requested: Mutex<bool>,
 }
 
 impl MacosDisplayCapture {
@@ -334,6 +334,17 @@ impl DisplayCapture for MacosDisplayCapture {
         &self,
         cancelled: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<(), DisplayError> {
+        if cancelled() {
+            return Err(DisplayError::new(
+                "macOS Screen Recording permission request was cancelled.",
+            ));
+        }
+        // Serialize concurrent requests and avoid repeated native permission prompts from
+        // scripts that catch errors or repeatedly call a pixel API. Restart resets this gate.
+        let mut requested = lock(&self.screen_recording_requested);
+        if *requested {
+            return Err(DisplayError::new(SCREEN_RECORDING_PERMISSION_REASON));
+        }
         if CGPreflightScreenCaptureAccess() {
             return Ok(());
         }
@@ -342,11 +353,11 @@ impl DisplayCapture for MacosDisplayCapture {
                 "macOS Screen Recording permission request was cancelled.",
             ));
         }
-        if request_screen_recording_permission() {
-            Ok(())
-        } else {
-            Err(DisplayError::new(SCREEN_RECORDING_PERMISSION_REASON))
-        }
+        *requested = true;
+        drop(requested);
+        let _ = request_screen_recording_permission();
+        // macOS screen capture authorization requires a fresh application launch.
+        Err(DisplayError::new(SCREEN_RECORDING_PERMISSION_REASON))
     }
 
     fn request_absolute_pointer_access_for_script(
