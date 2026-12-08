@@ -59,10 +59,17 @@ impl InputSnapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CaptureGate {
+    AwaitingSample,
+    AwaitingRelease,
+    Armed,
+}
+
 #[derive(Debug)]
 pub struct CaptureState {
     active_id: Option<String>,
-    waiting_for_release: bool,
+    gate: CaptureGate,
     pending_modifier_key: KeyCode,
     pending_modifier_combo: u32,
     key_was_pressed: [bool; KEY_STATE_COUNT],
@@ -75,7 +82,7 @@ impl Default for CaptureState {
     fn default() -> Self {
         Self {
             active_id: None,
-            waiting_for_release: false,
+            gate: CaptureGate::Armed,
             pending_modifier_key: KeyCode::NONE,
             pending_modifier_combo: 0,
             key_was_pressed: [false; KEY_STATE_COUNT],
@@ -118,6 +125,9 @@ impl CaptureState {
 
     pub const fn set_input(&mut self, input: InputSnapshot) {
         self.input = input;
+        if matches!(self.gate, CaptureGate::AwaitingSample) {
+            self.gate = CaptureGate::AwaitingRelease;
+        }
         if !self.capture_active()
             && !self.external_capture_active
             && self.suppress_hotkeys_until_release
@@ -129,7 +139,10 @@ impl CaptureState {
 
     pub fn begin(&mut self, id: &str) {
         self.active_id = Some(id.to_owned());
-        self.waiting_for_release = true;
+        // The button is rendered after the frame's input polling. Its cached
+        // snapshot may predate this capture, especially when polling was idle.
+        self.gate = CaptureGate::AwaitingSample;
+        self.input.transient = None;
         self.pending_modifier_key = KeyCode::NONE;
         self.pending_modifier_combo = 0;
         self.key_was_pressed.fill(false);
@@ -143,7 +156,7 @@ impl CaptureState {
 
     fn finish(&mut self) {
         self.active_id = None;
-        self.waiting_for_release = false;
+        self.gate = CaptureGate::Armed;
         self.pending_modifier_key = KeyCode::NONE;
         self.pending_modifier_combo = 0;
         self.suppress_hotkeys_until_release = true;
@@ -154,14 +167,19 @@ impl CaptureState {
             return current;
         }
 
-        if self.waiting_for_release {
-            if self.input.any_pressed() {
+        if self.gate != CaptureGate::Armed {
+            // Native backends latch the most recent wheel event until consumed.
+            // Drain it during the release gate, including the first fresh
+            // released snapshot, rather than binding a scroll from before capture.
+            self.input.transient = None;
+            if self.gate == CaptureGate::AwaitingSample || self.input.any_pressed() {
                 return current;
             }
-            self.waiting_for_release = false;
+            self.gate = CaptureGate::Armed;
             self.pending_modifier_key = KeyCode::NONE;
             self.pending_modifier_combo = 0;
             self.key_was_pressed.fill(false);
+            return current;
         }
 
         let modifiers = current_modifier_mask(&self.input);
@@ -210,7 +228,7 @@ impl CaptureState {
         if !self.is_active(id) {
             return (format_hotkey_human(value), format_hotkey_hex(value), "Click to Bind Key");
         }
-        if self.waiting_for_release {
+        if self.gate != CaptureGate::Armed {
             return ("Release keys...".to_owned(), "Release keys...".to_owned(), "Release Keys...");
         }
         let modifiers = current_modifier_mask(&self.input);
@@ -423,7 +441,7 @@ mod tests {
         state.set_input(snapshot(&[KeyCode::LBUTTON], None));
         state.begin("test");
         assert_eq!(state.capture_value("test", Hotkey::new(0x41)), Hotkey::new(0x41));
-        assert!(state.waiting_for_release);
+        assert_ne!(state.gate, CaptureGate::Armed);
 
         state.set_input(snapshot(&[], None));
         assert_eq!(state.capture_value("test", Hotkey::new(0x41)), Hotkey::new(0x41));
@@ -446,6 +464,66 @@ mod tests {
         state.set_input(snapshot(&[], None));
         let result = state.capture_value("test", Hotkey::new(0x41));
         assert_eq!(result, Hotkey::new(KeyCode::SHIFT.raw()));
+    }
+
+    #[test]
+    fn scroll_before_capture_is_drained_without_binding() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        #[derive(Default)]
+        struct LatchedWheel(AtomicU32);
+        impl KeyState for LatchedWheel {
+            fn is_pressed(&self, _key: KeyCode) -> bool {
+                false
+            }
+
+            fn consume_next_transient_input(&self) -> Option<KeyCode> {
+                let raw = self.0.swap(0, Ordering::AcqRel);
+                (raw != 0).then(|| KeyCode::new(raw))
+            }
+        }
+
+        let backend = LatchedWheel::default();
+        let current = Hotkey::new(0x41);
+        for wheel in [KeyCode::MOUSE_WHEEL_UP, KeyCode::MOUSE_WHEEL_DOWN] {
+            let mut state = CaptureState::default();
+            backend.0.store(wheel.raw(), Ordering::Release);
+            // Idle frames do not poll the backend; the native wheel latch
+            // still contains the event when the user clicks Detect.
+            state.begin("test");
+            assert_eq!(state.capture_value("test", current), current);
+            assert_ne!(state.gate, CaptureGate::Armed);
+            state.set_input(InputSnapshot::capture(&backend, true));
+            assert_eq!(state.capture_value("test", current), current);
+            assert!(state.capture_active());
+            assert_eq!(state.gate, CaptureGate::Armed);
+            assert_eq!(backend.consume_next_transient_input(), None);
+            // A subsequent real key press, not the old scroll, binds.
+            state.set_input(snapshot(&[KeyCode::new(0x42)], None));
+            assert_eq!(state.capture_value("test", current), Hotkey::new(KeyCode::new(0x42).raw()));
+            assert!(!state.capture_active());
+        }
+    }
+
+    #[test]
+    fn scroll_during_release_gate_is_discarded_but_fresh_scroll_binds() {
+        let mut state = CaptureState::default();
+        let current = Hotkey::new(0x41);
+        state.set_input(snapshot(&[], Some(KeyCode::MOUSE_WHEEL_UP)));
+        state.begin("test");
+        assert_eq!(state.capture_value("test", current), current);
+        state.set_input(snapshot(&[KeyCode::LBUTTON], Some(KeyCode::MOUSE_WHEEL_UP)));
+        assert_eq!(state.capture_value("test", current), current);
+        assert_ne!(state.gate, CaptureGate::Armed);
+        state.set_input(snapshot(&[], Some(KeyCode::MOUSE_WHEEL_DOWN)));
+        assert_eq!(state.capture_value("test", current), current);
+        assert_eq!(state.gate, CaptureGate::Armed);
+        state.set_input(snapshot(&[], Some(KeyCode::MOUSE_WHEEL_UP)));
+        assert_eq!(
+            state.capture_value("test", current),
+            Hotkey::new(KeyCode::MOUSE_WHEEL_UP.raw())
+        );
+        assert!(!state.capture_active());
     }
 
     #[test]
