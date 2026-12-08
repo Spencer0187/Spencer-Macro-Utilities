@@ -3,6 +3,7 @@ use crate::{
     windows_process_name_matches,
 };
 use std::{
+    collections::HashMap,
     io,
     mem::size_of,
     sync::{Arc, Mutex, MutexGuard, OnceLock},
@@ -10,8 +11,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, HANDLE, HWND,
-        INVALID_HANDLE_VALUE, LPARAM, RECT, STATUS_PROCESS_IS_TERMINATING,
+        CloseHandle, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT,
+        STATUS_PROCESS_IS_TERMINATING, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     System::{
         Diagnostics::ToolHelp::{
@@ -20,7 +21,8 @@ use windows_sys::Win32::{
         },
         LibraryLoader::{GetModuleHandleA, GetProcAddress},
         Threading::{
-            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME,
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE, WaitForSingleObject,
         },
     },
     UI::WindowsAndMessaging::{
@@ -37,7 +39,12 @@ struct NativeProcessRow {
     executable_name: String,
 }
 
+#[derive(Debug)]
 struct OwnedHandle(HANDLE);
+
+// SAFETY: a Win32 kernel handle is process-wide, not thread-affine. The
+// wrapper owns it exclusively, closes it once, and never dereferences it.
+unsafe impl Send for OwnedHandle {}
 
 impl OwnedHandle {
     fn from_snapshot(handle: HANDLE) -> Option<Self> {
@@ -262,6 +269,32 @@ fn resume_process_fn() -> Option<NtProcessFn> {
     *FUNCTION.get_or_init(|| load_nt_process_fn(b"NtResumeProcess\0"))
 }
 
+fn resume_owned_process(process: &OwnedHandle) -> bool {
+    // SAFETY: the handle was opened with PROCESS_SYNCHRONIZE and is still owned.
+    if unsafe { WaitForSingleObject(process.0, 0) } == WAIT_OBJECT_0 {
+        return true;
+    }
+    let Some(function) = resume_process_fn() else {
+        return false;
+    };
+    // SAFETY: the retained handle identifies the original process, even if
+    // its PID has since been reused; the function has the matching ABI.
+    let status = unsafe { function(process.0) };
+    status >= 0 || status == STATUS_PROCESS_IS_TERMINATING
+}
+
+#[derive(Debug, Default)]
+struct SuspensionRegistry {
+    frozen: HashMap<u32, OwnedHandle>,
+}
+
+impl Drop for SuspensionRegistry {
+    fn drop(&mut self) {
+        // Best-effort fallback when the last backend reference is dropped.
+        self.frozen.retain(|_, process| !resume_owned_process(process));
+    }
+}
+
 // All Windows controllers share the same ToolHelp process table. Each still applies its own
 // selector, but a hundred independent scans per second are never necessary at idle.
 const WINDOWS_PROCESS_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -275,6 +308,7 @@ struct WindowsProcessCache {
 #[derive(Clone, Debug, Default)]
 pub struct WindowsProcessBackend {
     cache: Arc<Mutex<WindowsProcessCache>>,
+    suspension: Arc<Mutex<SuspensionRegistry>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -288,6 +322,18 @@ impl WindowsProcessBackend {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Release all owned process suspensions after the macro workers stop.
+    /// Failed releases remain tracked for subsequent retry or final cleanup.
+    #[must_use]
+    pub fn resume_all_tracked(&self) -> Vec<u32> {
+        let mut state = lock(&self.suspension);
+        state.frozen.retain(|_, process| !resume_owned_process(process));
+        let mut unresolved: Vec<_> = state.frozen.keys().copied().collect();
+        drop(state);
+        unresolved.sort_unstable();
+        unresolved
     }
 
     fn cached_rows(&self) -> Arc<Vec<NativeProcessRow>> {
@@ -346,35 +392,54 @@ impl ProcessDiscovery for WindowsProcessBackend {
 
 impl ProcessControl for WindowsProcessBackend {
     fn suspend(&self, pid: u32) -> bool {
+        if pid == 0 || pid == std::process::id() {
+            return false;
+        }
         let Some(function) = suspend_process_fn() else {
             return false;
         };
-        let Some(process) =
-            open_process(pid, PROCESS_SUSPEND_RESUME | PROCESS_QUERY_LIMITED_INFORMATION)
-        else {
+        let mut state = lock(&self.suspension);
+        if let Some(process) = state.frozen.get(&pid) {
+            // SAFETY: the owned process handle includes synchronization rights.
+            match unsafe { WaitForSingleObject(process.0, 0) } {
+                // NtSuspendProcess increments per-thread suspension counts.
+                // Do not increment them again for a duplicate request.
+                WAIT_TIMEOUT => return true,
+                WAIT_OBJECT_0 => {
+                    state.frozen.remove(&pid);
+                }
+                _ => return false,
+            }
+        }
+        let Some(process) = open_process(
+            pid,
+            PROCESS_SUSPEND_RESUME | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+        ) else {
             return false;
         };
-        // SAFETY: `process` is a live process handle and the loaded function has the matching ABI.
-        unsafe { function(process.0) >= 0 }
+        // SAFETY: the live process handle and loaded function have the required ABI.
+        if unsafe { function(process.0) } < 0 {
+            return false;
+        }
+        state.frozen.insert(pid, process);
+        true
     }
 
     fn resume(&self, pid: u32) -> bool {
         if pid == 0 || pid == std::process::id() {
             return false;
         }
-        let Some(function) = resume_process_fn() else {
+        let mut state = lock(&self.suspension);
+        let Some(process) = state.frozen.get(&pid) else {
+            // No suspension owned by this backend: do not change another
+            // program's suspend count or open an unrelated reused PID.
+            return true;
+        };
+        if !resume_owned_process(process) {
             return false;
-        };
-        let Some(process) =
-            open_process(pid, PROCESS_SUSPEND_RESUME | PROCESS_QUERY_LIMITED_INFORMATION)
-        else {
-            // SAFETY: GetLastError reads the calling thread's failed OpenProcess result.
-            return unsafe { GetLastError() } == ERROR_INVALID_PARAMETER;
-        };
-        // SAFETY: the process handle is live and the loaded function has the matching ABI.
-        let status = unsafe { function(process.0) };
-        // STATUS_PROCESS_IS_TERMINATING means there is no suspended process to release.
-        status >= 0 || status == STATUS_PROCESS_IS_TERMINATING
+        }
+        state.frozen.remove(&pid);
+        true
     }
 }
 
@@ -413,5 +478,137 @@ mod cache_tests {
         drop(cache);
         let refreshed = clone.cached_rows();
         assert!(!Arc::ptr_eq(&first, &refreshed));
+    }
+}
+
+#[cfg(test)]
+mod suspension_tests {
+    #![allow(clippy::expect_used)]
+    use super::*;
+    use std::{
+        fs,
+        io::Write,
+        path::PathBuf,
+        process::{Child, Command, Stdio},
+    };
+
+    const HEARTBEAT_ENV: &str = "SMU_WINDOWS_PROCESS_TEST_HEARTBEAT";
+
+    #[test]
+    fn heartbeat_child() {
+        let Some(path) = std::env::var_os(HEARTBEAT_ENV) else {
+            return;
+        };
+        let mut file = fs::File::create(path).expect("create child heartbeat");
+        // Bounded lifetime even if the parent crashes.
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(120) {
+            file.write_all(&[1]).expect("write heartbeat");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    struct HeartbeatChild {
+        child: Child,
+        path: PathBuf,
+    }
+
+    impl HeartbeatChild {
+        fn spawn() -> Self {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let path =
+                std::env::temp_dir().join(format!("smu-heartbeat-{}-{unique}", std::process::id()));
+            let child = Command::new(std::env::current_exe().expect("test executable"))
+                .args(["--exact", "windows::suspension_tests::heartbeat_child", "--nocapture"])
+                .env(HEARTBEAT_ENV, &path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn child test");
+            let result = Self { child, path };
+            result.wait_for_progress(0);
+            result
+        }
+
+        fn progress(&self) -> u64 {
+            fs::File::open(&self.path).and_then(|file| file.metadata()).map_or(0, |info| info.len())
+        }
+
+        fn wait_for_progress(&self, before: u64) {
+            let start = Instant::now();
+            while self.progress() <= before {
+                assert!(start.elapsed() < Duration::from_secs(5), "heartbeat did not resume");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn assert_stopped(&self) {
+            // Allow an already-dispatched write to complete, then check stability.
+            std::thread::sleep(Duration::from_millis(20));
+            let before = self.progress();
+            std::thread::sleep(Duration::from_millis(30));
+            assert_eq!(self.progress(), before, "heartbeat advanced while suspended");
+        }
+    }
+
+    impl Drop for HeartbeatChild {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    fn report_latency(label: &str, samples: &mut [Duration]) {
+        samples.sort_unstable();
+        let n = samples.len();
+        eprintln!(
+            "{label}: n={n} p50={:?} p95={:?} p99={:?} max={:?}",
+            samples[(n - 1) / 2],
+            samples[(n - 1) * 95 / 100],
+            samples[(n - 1) * 99 / 100],
+            samples[n - 1]
+        );
+    }
+
+    #[test]
+    fn native_suspend_resume_stress_and_duplicate_ownership() {
+        let mut a = HeartbeatChild::spawn();
+        let b = HeartbeatChild::spawn();
+        let backend = WindowsProcessBackend::new();
+        let clone = backend.clone();
+        assert!(!backend.suspend(0));
+        assert!(!backend.suspend(std::process::id()));
+        let mut stop_samples = Vec::new();
+        let mut resume_samples = Vec::new();
+        for _ in 0..100 {
+            let before = Instant::now();
+            assert!(backend.suspend(a.child.id()));
+            stop_samples.push(before.elapsed());
+            assert!(clone.suspend(a.child.id()));
+            assert!(backend.suspend(b.child.id()));
+            a.assert_stopped();
+            b.assert_stopped();
+            let progress = a.progress();
+            let before = Instant::now();
+            assert!(clone.resume(a.child.id()));
+            resume_samples.push(before.elapsed());
+            assert!(backend.resume(a.child.id()));
+            a.wait_for_progress(progress);
+            b.assert_stopped();
+            let progress = b.progress();
+            assert!(backend.resume(b.child.id()));
+            b.wait_for_progress(progress);
+        }
+        report_latency("Windows suspend call", &mut stop_samples);
+        report_latency("Windows resume call", &mut resume_samples);
+        assert!(backend.suspend(a.child.id()));
+        a.child.kill().expect("terminate suspended test child");
+        a.child.wait().expect("reap test child");
+        assert!(backend.resume(a.child.id()));
+        assert!(backend.resume_all_tracked().is_empty());
     }
 }

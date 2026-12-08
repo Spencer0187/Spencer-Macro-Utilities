@@ -1933,6 +1933,7 @@ struct WindowsMacroPlatformServices {
     discovery: Arc<dyn smu_process::ProcessDiscovery>,
     foreground: Arc<dyn smu_process::ProcessForeground>,
     control: Arc<dyn smu_process::ProcessControl>,
+    process_backend: Arc<smu_process::windows::WindowsProcessBackend>,
 }
 
 #[cfg(target_os = "windows")]
@@ -1946,8 +1947,8 @@ impl WindowsMacroPlatformServices {
             Arc::new(smu_display::windows::WindowsDisplayCapture::new());
         let discovery: Arc<dyn smu_process::ProcessDiscovery> = process.clone();
         let foreground: Arc<dyn smu_process::ProcessForeground> = process.clone();
-        let control: Arc<dyn smu_process::ProcessControl> = process;
-        Self { input, key_state, display, discovery, foreground, control }
+        let control: Arc<dyn smu_process::ProcessControl> = process.clone();
+        Self { input, key_state, display, discovery, foreground, control, process_backend: process }
     }
 }
 
@@ -2748,6 +2749,7 @@ impl LinuxRuntimeServices {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn handle_action(
         &self,
         action: Option<&shell::ShellAction>,
@@ -3853,12 +3855,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     #[cfg(target_os = "windows")]
-    shutdown_portable_services(
-        portable_script_runtime.as_ref(),
-        &windows_builtin_runtime,
-        &mut windows_lag_switch,
-        script_app,
-    );
+    {
+        shutdown_portable_services(
+            portable_script_runtime.as_ref(),
+            &windows_builtin_runtime,
+            &mut windows_lag_switch,
+            script_app,
+        );
+        let unresolved = windows_platform.process_backend.resume_all_tracked();
+        if !unresolved.is_empty() {
+            eprintln!("Unable to release all suspended Windows processes: {unresolved:?}");
+        }
+    }
     #[cfg(target_os = "macos")]
     shutdown_macos_services(
         portable_script_runtime.as_ref(),

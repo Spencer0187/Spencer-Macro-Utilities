@@ -252,10 +252,10 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $runtime
       - name: Test Windows Rust application and updater
         id: windows-rust-tests
-        run: cargo test --manifest-path rust/Cargo.toml -p smu-app -p smu-updater -p smu-windows-updater-helper
+        run: cargo test --manifest-path rust/Cargo.toml -p smu-app -p smu-process -p smu-input -p smu-updater -p smu-windows-updater-helper -- --show-output
       - name: Clippy Windows Rust application and updater
         if: ${{ !cancelled() && steps.windows-rust-tests.outcome != 'skipped' }}
-        run: cargo clippy --manifest-path rust/Cargo.toml -p smu-app -p smu-updater -p smu-windows-updater-helper --all-targets -- -D warnings
+        run: cargo clippy --manifest-path rust/Cargo.toml -p smu-app -p smu-process -p smu-input -p smu-updater -p smu-windows-updater-helper --all-targets -- -D warnings
       - name: Prepare two SMU-owned binaries for SignPath candidate (never submitted)
         run: >-
           python scripts/prepare_rust_windows_signpath.py
