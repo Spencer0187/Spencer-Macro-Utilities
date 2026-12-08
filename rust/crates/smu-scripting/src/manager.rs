@@ -97,6 +97,7 @@ pub struct ScriptRecord {
     missing: AtomicBool,
     active: AtomicBool,
     running: AtomicBool,
+    has_settings_callback: AtomicBool,
     last_error: Mutex<String>,
     last_warning: Mutex<String>,
     ui_state: Mutex<JsonValue>,
@@ -143,6 +144,7 @@ impl ScriptRecord {
             missing: AtomicBool::new(false),
             active: AtomicBool::new(false),
             running: AtomicBool::new(false),
+            has_settings_callback: AtomicBool::new(false),
             last_error: Mutex::new(String::new()),
             last_warning: Mutex::new(String::new()),
             ui_state: Mutex::new(JsonValue::Object(serde_json::Map::new())),
@@ -257,9 +259,10 @@ impl ScriptRecord {
             loaded: self.is_loaded(),
             missing: self.is_missing(),
             running: self.is_running(),
-            has_settings_callback: lock(&self.instance)
-                .as_ref()
-                .is_some_and(LuaScriptInstance::has_settings_callback),
+            // This property only changes on load/unload. The execution worker
+            // holds the Lua mutex for the entire run; a UI snapshot must never
+            // wait on it or Force Stop and master-disable become inaccessible.
+            has_settings_callback: self.has_settings_callback.load(Ordering::Acquire),
             last_error: self.last_error(),
             last_warning: self.last_warning(),
             ui_state: self.ui_state(),
@@ -520,6 +523,7 @@ impl ScriptManager {
         *lock(&record.execution_context) = Some(execution_context);
         *lock(&record.process_context) = Some(process_context);
         *lock(&record.settings_context) = Some(settings_context);
+        record.has_settings_callback.store(instance.has_settings_callback(), Ordering::Release);
         *lock(&record.instance) = Some(instance);
         record.missing.store(false, Ordering::Release);
         record.loaded.store(loaded, Ordering::Release);
@@ -865,6 +869,7 @@ impl ScriptManager {
         *lock(&record.execution_context) = None;
         *lock(&record.process_context) = None;
         *lock(&record.settings_context) = None;
+        record.has_settings_callback.store(false, Ordering::Release);
     }
 
     fn shutdown_record(record: &Arc<ScriptRecord>) {
@@ -1024,6 +1029,43 @@ mod tests {
         assert_eq!(manager.hotkey_snapshots(), hotkeys);
         record.enabled.store(false, Ordering::Release);
         assert!(!manager.hotkey_snapshots()[0].enabled);
+    }
+
+    #[test]
+    fn full_snapshot_stays_responsive_while_lua_execution_holds_instance() {
+        let directory = temp_dir("running-snapshot");
+        let path = write_script(
+            &directory,
+            "running.lua",
+            "function onSettings() ui.sliderInt('delay','Delay',25,5,200,260) end; function onExecute() while not isCancelled() do sleep(10) end end",
+        );
+        let manager = Arc::new(manager());
+        assert!(manager.import_script(&path));
+        assert!(manager.snapshot()[0].has_settings_callback);
+        assert!(manager.spawn_execute_script(0));
+        assert!(wait_until(|| manager.get(0).is_some_and(|record| record.is_running())));
+        let record = manager.get(0).expect("script record");
+        let stop = lock(&record.stop_handle).clone().expect("stop handle");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_manager = Arc::clone(&manager);
+        let worker = std::thread::spawn(move || {
+            tx.send(worker_manager.snapshot()).expect("send snapshot");
+        });
+        // Cancel even if the snapshot regresses and blocks, so the test can
+        // fail cleanly instead of leaving a running worker or deadlocking.
+        let snapshot = rx.recv_timeout(Duration::from_millis(250));
+        if snapshot.is_ok() {
+            assert!(manager.force_stop_script(0));
+        } else {
+            stop.request_cancel();
+        }
+        worker.join().expect("snapshot worker");
+        assert!(wait_until(|| manager.get(0).is_some_and(|record| !record.is_running())));
+        let snapshot = snapshot.expect("GUI snapshot must not wait on the running VM");
+        assert!(snapshot[0].running && snapshot[0].has_settings_callback);
+        assert!(manager.snapshot()[0].has_settings_callback);
+        manager.shutdown();
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[derive(Debug, Default)]
