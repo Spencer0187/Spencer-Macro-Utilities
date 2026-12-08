@@ -238,6 +238,7 @@ mod tests {
             pid,
             parent_pid,
             command_name: Some("game".to_owned()),
+            rosemary_player: false,
             executable_name: None,
         }
     }

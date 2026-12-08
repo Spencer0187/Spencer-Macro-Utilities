@@ -183,12 +183,14 @@ mod tests {
                 pid: 10,
                 parent_pid: Some(1),
                 command_name: Some("game".to_owned()),
+                rosemary_player: false,
                 executable_name: Some("game".to_owned()),
             },
             ProcessRecord {
                 pid: 20,
                 parent_pid: Some(10),
                 command_name: Some("game".to_owned()),
+                rosemary_player: false,
                 executable_name: Some("game".to_owned()),
             },
         ]

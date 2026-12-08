@@ -14,12 +14,20 @@ pub struct ProcessRecord {
     pub parent_pid: Option<u32>,
     pub command_name: Option<String>,
     pub executable_name: Option<String>,
+    /// Whether this Linux host process is executing the Roblox Player guest under Rosemary.
+    pub rosemary_player: bool,
 }
 
 impl ProcessRecord {
     #[must_use]
     pub const fn new(pid: u32) -> Self {
-        Self { pid, parent_pid: None, command_name: None, executable_name: None }
+        Self {
+            pid,
+            parent_pid: None,
+            command_name: None,
+            executable_name: None,
+            rosemary_player: false,
+        }
     }
 }
 
@@ -89,6 +97,10 @@ const fn is_main_alias(value: &str) -> bool {
 }
 
 fn process_matches_executable(record: &ProcessRecord, executable: &str) -> bool {
+    // Rosemary is a shared runtime, not the guest executable. Never target its server or Studio.
+    if executable.eq_ignore_ascii_case("rosemary") {
+        return record.rosemary_player;
+    }
     if record.command_name.as_deref() == Some(executable)
         || record.executable_name.as_deref() == Some(executable)
     {
@@ -128,7 +140,7 @@ fn process_matches_executable(record: &ProcessRecord, executable: &str) -> bool 
     false
 }
 
-/// Apply the exact Linux selector rules currently used by the C++ process backend.
+/// Apply the Linux selector rules, including the intentional Rosemary Player-only extension.
 #[must_use]
 pub fn select_all_processes(selector: &str, records: &[ProcessRecord]) -> Vec<u32> {
     let existing_pids: BTreeSet<u32> = records.iter().map(|record| record.pid).collect();
@@ -285,6 +297,7 @@ mod tests {
             pid,
             parent_pid,
             command_name: command_name.map(str::to_owned),
+            rosemary_player: false,
             executable_name: executable_name.map(str::to_owned),
         }
     }

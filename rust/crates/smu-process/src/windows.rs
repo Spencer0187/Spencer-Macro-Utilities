@@ -311,6 +311,7 @@ impl ProcessDiscovery for WindowsProcessBackend {
                 pid: row.pid,
                 parent_pid: row.parent_pid,
                 command_name: Some(row.executable_name.clone()),
+                rosemary_player: false,
                 executable_name: Some(row.executable_name.clone()),
             })
             .collect())

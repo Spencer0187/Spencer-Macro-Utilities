@@ -451,24 +451,28 @@ mod tests {
                 pid: 10,
                 parent_pid: Some(1),
                 command_name: None,
+                rosemary_player: false,
                 executable_name: None,
             },
             ProcessRecord {
                 pid: 11,
                 parent_pid: Some(10),
                 command_name: None,
+                rosemary_player: false,
                 executable_name: None,
             },
             ProcessRecord {
                 pid: 12,
                 parent_pid: Some(10),
                 command_name: None,
+                rosemary_player: false,
                 executable_name: None,
             },
             ProcessRecord {
                 pid: 13,
                 parent_pid: Some(12),
                 command_name: None,
+                rosemary_player: false,
                 executable_name: None,
             },
         ];

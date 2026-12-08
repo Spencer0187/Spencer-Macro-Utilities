@@ -162,6 +162,7 @@ impl ProcessDiscovery for MacosProcessService {
                     pid,
                     parent_pid: None,
                     command_name: app.localizedName().map(|value| value.to_string()),
+                    rosemary_player: false,
                     executable_name: app
                         .executableURL()
                         .and_then(|url| url.lastPathComponent())

@@ -977,6 +977,16 @@ magic constants. Pixel parity is the requirement, not preservation of the old im
   Native Windows/macOS GUI, driver, signing, and permission acceptance remain release gates;
   portable and simulated tests do not replace them.
 
+## December 7 Rosemary process targeting
+
+- Linux's `rosemary` selector intentionally diverges from the C++ executable-name oracle:
+  only hosts executing a Roblox Player bundle are eligible, rather than every Rosemary process.
+  Discovery uses the shared procfs snapshot, verifies the host executable and launch target,
+  supports absolute bundle/executable paths (including `/Volumes/Host` mappings), and excludes
+  Studio, the shared server, and unrelated guests. The existing main/all selection policy, explicit
+  PID selection, and Sober defaults remain unchanged. Regression fixtures cover multiple Player
+  instances, renamed guest comm fields, and non-Player processes.
+
 ## Release cutover readiness
 
 Application-code parity is complete enough that the remaining work is release promotion rather than another

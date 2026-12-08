@@ -2,7 +2,8 @@
 
 use crate::{ProcessDiscovery, ProcessRecord};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -82,11 +83,15 @@ impl ProcDiscovery {
         // /proc/<pid>/stat carries the same TASK_COMM name as /proc/<pid>/comm, plus PPID.
         // Reuse one read for both instead of opening /proc/<pid>/comm for every process.
         let (stat_name, parent_pid) = read_stat_fields(&process_root.join("stat"));
+        let executable_name = read_executable_name(&process_root.join("exe"));
+        let rosemary_player =
+            executable_name.as_deref() == Some("rosemary") && is_rosemary_player(&process_root);
         ProcessRecord {
             pid,
             parent_pid,
             command_name: stat_name.or_else(|| read_first_line(&process_root.join("comm"))),
-            executable_name: read_executable_name(&process_root.join("exe")),
+            rosemary_player,
+            executable_name,
         }
     }
 }
@@ -95,6 +100,65 @@ impl ProcessDiscovery for ProcDiscovery {
     fn snapshot(&self) -> io::Result<Vec<ProcessRecord>> {
         Ok((*self.snapshot_shared()?).clone())
     }
+}
+
+// Read argv only for the Rosemary executable, not every entry in the shared process table.
+// The guest can rename comm; the kernel executable and actual launch target are independent.
+fn is_rosemary_player(process_root: &Path) -> bool {
+    let Ok(file) = fs::File::open(process_root.join("cmdline")) else {
+        return false;
+    };
+    // A launch target must occur near the beginning; avoid unbounded procfs reads.
+    let mut cmdline = Vec::new();
+    if file.take(64 * 1024).read_to_end(&mut cmdline).is_err() {
+        return false;
+    }
+    rosemary_player_target(&cmdline).is_some()
+}
+
+fn rosemary_player_target(cmdline: &[u8]) -> Option<PathBuf> {
+    let mut argv =
+        cmdline.split(|byte| *byte == 0).map(|arg| Path::new(std::ffi::OsStr::from_bytes(arg)));
+    let launcher = argv.next()?;
+    if launcher.file_name()? != "rosemary" {
+        return None;
+    }
+    let mut target = argv.next()?;
+    if target.as_os_str() == "run" {
+        target = argv.next()?;
+    }
+    while matches!(
+        target.to_str(),
+        Some("--native" | "--emulated" | "--slow" | "--new-instance" | "--objc-debug")
+    ) {
+        target = argv.next()?;
+    }
+    let target = target
+        .strip_prefix("/Volumes/Host")
+        .map_or_else(|_| target.to_path_buf(), |relative| Path::new("/").join(relative));
+    if !target.is_absolute() {
+        return None;
+    }
+    let bundle = if target.file_name()? == "RobloxPlayer" {
+        let macos = target.parent()?;
+        let contents = macos.parent()?;
+        if macos.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
+            return None;
+        }
+        contents.parent()?
+    } else {
+        &target
+    };
+    if !matches!(bundle.file_name()?.to_str(), Some("Roblox.app" | "RobloxPlayer.app")) {
+        return None;
+    }
+    // Require the actual Player bundle, not a similarly named helper or Studio guest.
+    if !bundle.join("Contents/MacOS/RobloxPlayer").is_file()
+        || !bundle.join("Contents/Resources/ssl/cacert.pem").is_file()
+    {
+        return None;
+    }
+    Some(bundle.to_path_buf())
 }
 
 fn parse_proc_pid(name: &str) -> Option<u32> {
@@ -186,6 +250,55 @@ mod tests {
         );
 
         fs::remove_dir_all(root).expect("temporary proc fixture should be removable");
+    }
+
+    #[test]
+    fn rosemary_selector_only_matches_player_guests_in_shared_proc_snapshot() {
+        use crate::ProcessDiscovery;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+        let unique =
+            SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_nanos());
+        let root = std::env::temp_dir().join(format!("smu-rosemary-proc-{unique}"));
+        let proc_root = root.join("proc");
+        let bundle = root.join("RobloxPlayer.app");
+        let executable = bundle.join("Contents/MacOS/RobloxPlayer");
+        let cert = bundle.join("Contents/Resources/ssl/cacert.pem");
+        for path in [&executable, &cert] {
+            fs::create_dir_all(path.parent().expect("parent")).expect("bundle directory");
+            fs::write(path, "").expect("bundle file");
+        }
+        let add = |pid: u32, comm: &str, exe: &str, args: &[&[u8]]| {
+            let process = proc_root.join(pid.to_string());
+            fs::create_dir_all(&process).expect("proc directory");
+            fs::write(process.join("stat"), format!("{pid} ({comm}) S 1 0 0 0\n")).expect("stat");
+            symlink(exe, process.join("exe")).expect("executable link");
+            let cmdline: Vec<u8> =
+                args.iter().flat_map(|arg| arg.iter().copied().chain([0])).collect();
+            fs::write(process.join("cmdline"), cmdline).expect("cmdline");
+        };
+        let launcher = b"/custom/bin/rosemary";
+        let host_target = format!("/Volumes/Host{}", executable.display());
+        add(10, "rosemary", "/custom/bin/rosemary", &[launcher, b"server"]);
+        add(
+            20,
+            "Main",
+            "/custom/bin/rosemary",
+            &[launcher, b"run", b"--native", bundle.as_os_str().as_bytes()],
+        );
+        add(30, "RobloxPlayer", "/custom/bin/rosemary", &[launcher, host_target.as_bytes()]);
+        add(40, "rosemary", "/custom/bin/rosemary", &[launcher, b"run", b"/tmp/RobloxStudio.app"]);
+        add(50, "rosemary", "/custom/bin/rosemary", &[launcher, b"run", b"/tmp/Roblox.app"]);
+        add(60, "Main", "/other/bin/unrelated", &[launcher, b"run", bundle.as_os_str().as_bytes()]);
+        let discovery = super::ProcDiscovery::new(&proc_root);
+        assert_eq!(discovery.find_all_processes("rosemary").expect("all"), [20, 30]);
+        assert_eq!(discovery.find_main_process("rosemary").expect("main"), Some(20));
+        assert_eq!(
+            discovery.find_all_processes("10 rosemary").expect("explicit PID"),
+            [10, 20, 30]
+        );
+        assert_eq!(discovery.find_all_processes("Main").expect("legacy selector"), [20, 60]);
+        fs::remove_dir_all(root).expect("fixture cleanup");
     }
 
     #[test]
