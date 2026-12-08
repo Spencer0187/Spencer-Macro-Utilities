@@ -21,8 +21,8 @@ class UpdateManifestTests(unittest.TestCase):
             assets = MANIFEST.official_update_assets(version)
             self.assertEqual(assets, {
                 "windows-x64": "Spencer-Macro-Utilities-Windows.smu",
-                "linux-x86_64": f"Spencer-Macro-Utilities-V{version}-Linux-x86_64.zip",
-                "macos-universal": f"Spencer-Macro-Utilities-V{version}-macOS-universal.zip",
+                "linux-x86_64": f"Spencer-Macro-Utilities-V{version}-Linux.zip",
+                "macos-universal": f"Spencer-Macro-Utilities-V{version}-macOS.zip",
             })
             # Mirrors the legacy Windows selector's ZIP and platform exclusions.
             windows_candidates = [

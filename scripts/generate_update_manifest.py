@@ -27,8 +27,8 @@ def official_update_assets(version: str) -> dict[str, str]:
     # .zip: V3.3.x must offer its manual-download dialog, not extract suspend.exe.
     return {
         "windows-x64": "Spencer-Macro-Utilities-Windows.smu",
-        "linux-x86_64": f"Spencer-Macro-Utilities-V{version}-Linux-x86_64.zip",
-        "macos-universal": f"Spencer-Macro-Utilities-V{version}-macOS-universal.zip",
+        "linux-x86_64": f"Spencer-Macro-Utilities-V{version}-Linux.zip",
+        "macos-universal": f"Spencer-Macro-Utilities-V{version}-macOS.zip",
     }
 
 

@@ -43,6 +43,22 @@ class WindowsSignPathInputTest(unittest.TestCase):
         self.assertEqual(len(member), 1)
         self.assertEqual(member[0].tag, ns + "authenticode-sign")
 
+    def test_signpath_test_mode_is_separate_from_release(self) -> None:
+        workflow = (ROOT / ".github/workflows/build.yml").read_text()
+        draft = (ROOT / ".github/workflows/draft-release.yml").read_text()
+        trust = (ROOT / "scripts/windows/trust_signpath_test_certificate.ps1").read_text()
+        self.assertIn("inputs.release_mode && inputs.test_signing", workflow)
+        self.assertEqual(workflow.count("signing-policy-slug: ${{ inputs.test_signing && 'test-signing'"), 2)
+        self.assertIn("vars.SIGNPATH_TEST_CERTIFICATE_BASE64", workflow)
+        self.assertIn("SMU_SIGNPATH_TEST_CERT_THUMBPRINT", workflow)
+        self.assertIn("'TEST-Spencer-Macro-Utilities-Windows.smu'", workflow)
+        self.assertIn("'TEST-Spencer-Macro-Utilities'", workflow)
+        self.assertNotIn("test_signing:", draft)
+        self.assertIn("RUNNER_ENVIRONMENT -ne 'github-hosted'", trust)
+        self.assertIn("HasPrivateKey", trust)
+        self.assertIn("CertificateAuthority", trust)
+        self.assertIn("X509ContentType]::Cert", trust)
+
     def test_prepares_two_owned_pe_files_only(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory) / "stage"

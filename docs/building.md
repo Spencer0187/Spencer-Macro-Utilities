@@ -120,7 +120,7 @@ python3 scripts/build.py --linux-release
 Output:
 
 ```text
-dist/release/Spencer-Macro-Utilities-V<version>-Linux-x86_64.zip
+dist/release/Spencer-Macro-Utilities-V<version>-Linux.zip
 ```
 
 You can pass extra CMake configure options with repeated `--cmake-arg` arguments.

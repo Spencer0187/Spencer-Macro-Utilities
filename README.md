@@ -16,11 +16,11 @@ Official packages are available on the [Releases page](https://github.com/Spence
 | Platform | Download | Install |
 | --- | --- | --- |
 | Windows 10/11 x64 | `Spencer-Macro-Utilities-VX.X.X-Windows.exe` | Run the signed executable; it installs or opens SMU automatically. If updating from V3.3.x, select **Open download page** and install the new version once. Your profiles and settings are retained. The `.smu` file is for the Rust updater, not manual installation. |
-| macOS 11+ | `xyz-macOS-universal.dmg` or `.zip` | Drag `Spencer Macro Utilities.app` to Applications, eject the DMG, then approve the first launch in **System Settings → Privacy & Security**. |
-| Generic Linux x86_64 | `xyz-Linux-x86_64.zip` or `.AppImage` | Choose the AppImage or portable tarball inside. Follow `LINUX_SETUP.md` once for input permissions. |
+| macOS 11+ | `xyz-macOS.dmg` or `.zip` | Drag `Spencer Macro Utilities.app` to Applications, eject the DMG, then approve the first launch in **System Settings → Privacy & Security**. |
+| Generic Linux x86_64 | `xyz-Linux.zip` or `.AppImage` | Extract the ZIP and choose the AppImage, Debian package, RPM or portable tarball. Follow `LINUX_SETUP.md` once for input permissions. |
 | Arch | read `install` | Use any AUR helper to install the `spencers-macro-git` AUR package, eg: `yay -Sy spencers-macro-git` |
-| Debian | `xyz.deb` | Use the `apt` package manager to install it with this **exemplary** command as root: `apt install /path/to/xyz.deb` |
-| Fedora | `xyz.rpm` | Use the `dnf` package manager to install it with this **exemplary** command as root: `dnf install /path/to/xyz.rpm` |
+| Debian | `xyz-Linux.deb` | Use the `apt` package manager to install it with this **exemplary** command as root: `apt install /path/to/xyz.deb` |
+| Fedora | `xyz-Linux.rpm` | Use the `dnf` package manager to install it with this **exemplary** command as root: `dnf install /path/to/xyz.rpm` |
 
 The macOS build is universal for Apple Silicon and Intel. Linux packages run the interface as your normal user; SMU uses the desktop authentication prompt only for the small permission/network helper when required.
 The RPM is built for Fedora/RHEL-family package names. openSUSE users should use the AppImage or portable archive until that RPM has native openSUSE validation.
@@ -70,7 +70,7 @@ SMU checks the official GitHub repository over HTTPS and only accepts release as
 
 | Installation | Update behavior |
 | --- | --- |
-| Windows official ZIP | Downloads the Windows ZIP and installs only a valid trusted signed executable. |
+| Windows installed application | Shows available releases; run the new signed executable to update automatically on launch. |
 | Linux AppImage in a writable folder | Downloads the all-in-one Linux ZIP and replaces the AppImage in place. |
 | Linux `.deb`, `.rpm`, portable, or Nix | Shows the new version when `curl` is available; reinstall with the same package method. |
 | macOS app installed in a writable folder | Displays available releases; manual replacement is required for certificate-free Rust macOS builds. |

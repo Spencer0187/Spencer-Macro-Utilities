@@ -27,6 +27,23 @@ second signs the SMU-owned Rust launcher embedding that signed runtime.
 No upstream DLL or driver is submitted for re-signing. All three SMU-owned
 EXEs must have valid Authenticode signatures under the same signer.
 
+### Test-signing smoke build
+
+Download the public self-signed X.509 certificate assigned to the SignPath
+`test-signing` policy. Export it in binary DER format (not a private-key
+PFX) and set the repository Actions variable
+`SIGNPATH_TEST_CERTIFICATE_BASE64` to its base64 encoding.
+
+Run **Build SMU Packages** with `release_mode=false` and
+`test_signing=true`. This runs only the Windows packaging job and uses
+the same two artifact configurations and launcher verification as production,
+but explicitly selects the test signing policy and trusts the supplied public
+certificate only on the disposable GitHub-hosted runner. The returned
+signatures must match that certificate. Test artifacts are prefixed
+`TEST-` and must not be distributed to users. The two signing modes
+are mutually exclusive.
+
+
 The production Rust macOS ZIP and DMG are **ad-hoc-signed without a certificate**, via
 `scripts/package_rust_macos_release.sh`. They are not Apple Developer ID signed or notarized.
 Ad-hoc signing seals the app contents but provides no persistent publisher certificate;
@@ -145,8 +162,8 @@ V3.4+ uses `update-manifest.json` as the authoritative automatic-update contract
 The updater entries are:
 
 - `windows-x64` -> `Spencer-Macro-Utilities-Windows.smu` (ZIP-format runtime bundle)
-- `linux-x86_64` -> `Spencer-Macro-Utilities-V<version>-Linux-x86_64.zip`
-- `macos-universal` -> `Spencer-Macro-Utilities-V<version>-macOS-universal.zip`
+- `linux-x86_64` -> `Spencer-Macro-Utilities-V<version>-Linux.zip`
+- `macos-universal` -> `Spencer-Macro-Utilities-V<version>-macOS.zip`
 
 Direct Windows EXEs, DMGs, DEBs, RPMs, Nix outputs, and contributor-added release assets are not selected merely because they are attached to a release. V3.4+ clients use only the artifact named by the matching manifest entry and verify its size and SHA-256.
 
@@ -157,9 +174,9 @@ Contributors may attach additional release assets after publication without chan
 The draft release contains six official files:
 - `Spencer-Macro-Utilities-Windows.smu` — signed runtime executables, unchanged upstream libraries, driver aliases, assets, and notices in a ZIP-format update bundle.
 - `Spencer-Macro-Utilities-V<version>-Windows.exe` — signed, self-contained, version-aware per-user installer/launcher.
-- `Spencer-Macro-Utilities-V<version>-Linux-x86_64.zip` — AppImage, Debian package, RPM, portable tarball, setup guide, notices, and checksums.
-- `Spencer-Macro-Utilities-V<version>-macOS-universal.zip` — macOS update ZIP.
-- `Spencer-Macro-Utilities-V<version>-macOS-universal.dmg` — human-facing installer image.
+- `Spencer-Macro-Utilities-V<version>-Linux.zip` — AppImage, Debian package, RPM, portable tarball, setup guide, notices, and checksums.
+- `Spencer-Macro-Utilities-V<version>-macOS.zip` — macOS update ZIP.
+- `Spencer-Macro-Utilities-V<version>-macOS.dmg` — human-facing installer image.
 - `update-manifest.json` — authoritative updater mapping and hashes.
 
 The caller creates or updates a draft GitHub release tagged `V<version>` with an inline placeholder and a comparison link to the previous published release. It never publishes the draft automatically.

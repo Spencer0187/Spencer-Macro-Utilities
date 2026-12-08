@@ -8,6 +8,11 @@ on:
         required: false
         default: false
         type: boolean
+      test_signing:
+        description: Use SignPath test-signing and a pinned test certificate on the disposable Windows runner.
+        required: false
+        default: false
+        type: boolean
     secrets:
       SIGNPATH_API_TOKEN:
         required: false
@@ -26,6 +31,11 @@ on:
       release_mode:
         description: Require Windows SignPath credentials; macOS is ad-hoc signed.
         required: true
+        default: false
+        type: boolean
+      test_signing:
+        description: Use SignPath test-signing and a pinned test certificate on the disposable Windows runner.
+        required: false
         default: false
         type: boolean
   push:
@@ -54,6 +64,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
+      - name: Reject conflicting signing modes
+        if: inputs.release_mode && inputs.test_signing
+        run: |
+          echo 'Release signing and test signing are mutually exclusive.' >&2
+          exit 1
+
       - name: Read and validate version
         id: version
         shell: bash
@@ -71,6 +87,7 @@ jobs:
 
   linux:
     name: Build Linux bundle
+    if: ${{ !inputs.test_signing }}
     needs: prepare
     # libei-dev remains required by the C++ compatibility build used by the oracle/tests; it is
     # available in Ubuntu 24.04 but not in the former 22.04 release runner.
@@ -186,13 +203,13 @@ jobs:
       - name: Verify Linux bundle contents
         shell: bash
         run: |
-          bundle="dist/release/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux-x86_64.zip"
+          bundle="dist/release/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux.zip"
           unzip -t "$bundle"
           listing="$(unzip -Z1 "$bundle")"
-          grep -qx "Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux-x86_64.AppImage" <<<"$listing"
-          grep -qx "spencer-macro-utilities_${{ needs.prepare.outputs.app_version }}_amd64.deb" <<<"$listing"
-          grep -qx "spencer-macro-utilities-${{ needs.prepare.outputs.app_version }}-1.x86_64.rpm" <<<"$listing"
-          grep -qx "Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux-x86_64-portable.tar.gz" <<<"$listing"
+          grep -qx "Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux.AppImage" <<<"$listing"
+          grep -qx "Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux.deb" <<<"$listing"
+          grep -qx "Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux.rpm" <<<"$listing"
+          grep -qx "Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux-Portable.tar.gz" <<<"$listing"
           grep -qx "LINUX_SETUP.md" <<<"$listing"
           grep -qx "LICENSE" <<<"$listing"
           grep -qx "PRIVACY.md" <<<"$listing"
@@ -207,13 +224,14 @@ jobs:
       - name: Upload Linux release asset
         uses: actions/upload-artifact@v7
         with:
-          name: Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux-x86_64.zip
-          path: dist/release/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux-x86_64.zip
+          name: Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux.zip
+          path: dist/release/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Linux.zip
           archive: false
           if-no-files-found: error
 
   nix:
     name: Validate Nix package and module
+    if: ${{ !inputs.test_signing }}
     needs: prepare
     runs-on: ubuntu-latest
     permissions:
@@ -243,14 +261,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      - name: Require SignPath release credentials
-        if: inputs.release_mode
+      - name: Require SignPath credentials
+        if: inputs.release_mode || inputs.test_signing
         shell: pwsh
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
           SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
-          SIGNPATH_SIGNING_POLICY: ${{ secrets.SIGNPATH_SIGNING_POLICY }}
+          SIGNPATH_SIGNING_POLICY: ${{ inputs.test_signing && 'test-signing' || secrets.SIGNPATH_SIGNING_POLICY }}
         run: |
           $missing = @(
             'SIGNPATH_API_TOKEN',
@@ -259,8 +277,20 @@ jobs:
             'SIGNPATH_SIGNING_POLICY'
           ) | Where-Object { -not (Get-Item "env:$_").Value }
           if ($missing.Count -gt 0) {
-            throw "Missing SignPath release secrets: $($missing -join ', ')"
+            throw "Missing SignPath credentials: $($missing -join ', ')"
           }
+          if ('${{ inputs.release_mode }}' -eq 'true' -and
+              $env:SIGNPATH_SIGNING_POLICY -eq 'test-signing') {
+            throw 'A release build cannot use the test-signing policy.'
+          }
+
+      - name: Trust explicitly configured SignPath test certificate on the hosted runner
+        if: inputs.test_signing
+        shell: pwsh
+        env:
+          SIGNPATH_TEST_CERTIFICATE_BASE64: ${{ vars.SIGNPATH_TEST_CERTIFICATE_BASE64 }}
+        run: |
+          & ./scripts/windows/trust_signpath_test_certificate.ps1
 
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.98.0 --profile minimal
@@ -275,7 +305,7 @@ jobs:
           --profile release
 
       - name: Upload owned runtime executables for SignPath
-        if: inputs.release_mode
+        if: inputs.release_mode || inputs.test_signing
         id: signpath-runtime
         uses: actions/upload-artifact@v7
         with:
@@ -287,12 +317,12 @@ jobs:
           retention-days: 1
 
       - name: Sign Rust runtime with SignPath
-        if: inputs.release_mode
+        if: inputs.release_mode || inputs.test_signing
         uses: signpath/github-action-submit-signing-request@v2
         with:
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ secrets.SIGNPATH_SIGNING_POLICY }}
+          signing-policy-slug: ${{ inputs.test_signing && 'test-signing' || secrets.SIGNPATH_SIGNING_POLICY }}
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           github-artifact-id: ${{ steps.signpath-runtime.outputs.artifact-id }}
           github-token: ${{ github.token }}
@@ -301,7 +331,7 @@ jobs:
           output-artifact-directory: signed-runtime
 
       - name: Verify and stage signed runtime
-        if: inputs.release_mode
+        if: inputs.release_mode || inputs.test_signing
         shell: pwsh
         run: |
           $stage = 'build/rust-windows-app'
@@ -312,6 +342,10 @@ jobs:
             $signature = Get-AuthenticodeSignature -LiteralPath $matches[0].FullName
             if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) {
               throw "Invalid SMU runtime signature: $name ($($signature.Status))"
+            }
+            if ('${{ inputs.test_signing }}' -eq 'true' -and
+                $signature.SignerCertificate.Thumbprint -ne $env:SMU_SIGNPATH_TEST_CERT_THUMBPRINT) {
+              throw "SignPath returned an unexpected test signing identity: $name"
             }
             $signers += $signature.SignerCertificate.Thumbprint
             Copy-Item -LiteralPath $matches[0].FullName -Destination "$stage/$name" -Force
@@ -337,7 +371,7 @@ jobs:
           python -m zipfile -e release-files/Spencer-Macro-Utilities-Windows.smu build/windows-installer-payload
           if ($LASTEXITCODE -ne 0) { throw 'Runtime extraction failed.' }
           $env:SMU_LAUNCHER_PAYLOAD = (Resolve-Path 'release-files/Spencer-Macro-Utilities-Windows.smu').Path
-          if ('${{ inputs.release_mode }}' -eq 'true') {
+          if ('${{ inputs.release_mode || inputs.test_signing }}' -eq 'true') {
             $env:SMU_LAUNCHER_RELEASE = '1'
           }
           cargo build --manifest-path rust/Cargo.toml -p smu-windows-launcher --release --locked --target x86_64-pc-windows-msvc --target-dir build/rust-windows-target
@@ -346,7 +380,7 @@ jobs:
           Copy-Item -LiteralPath 'build/rust-windows-target/x86_64-pc-windows-msvc/release/smu-windows-launcher.exe' -Destination "$output/SMU-Launcher.exe"
 
       - name: Upload unsigned installer for SignPath
-        if: inputs.release_mode
+        if: inputs.release_mode || inputs.test_signing
         id: signpath-installer
         uses: actions/upload-artifact@v7
         with:
@@ -356,12 +390,12 @@ jobs:
           retention-days: 1
 
       - name: Sign installer with SignPath
-        if: inputs.release_mode
+        if: inputs.release_mode || inputs.test_signing
         uses: signpath/github-action-submit-signing-request@v2
         with:
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ secrets.SIGNPATH_SIGNING_POLICY }}
+          signing-policy-slug: ${{ inputs.test_signing && 'test-signing' || secrets.SIGNPATH_SIGNING_POLICY }}
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           github-artifact-id: ${{ steps.signpath-installer.outputs.artifact-id }}
           github-token: ${{ github.token }}
@@ -374,7 +408,7 @@ jobs:
         run: |
           $version = '${{ needs.prepare.outputs.app_version }}'
           $name = 'SMU-Launcher.exe'
-          if ('${{ inputs.release_mode }}' -eq 'true') {
+          if ('${{ inputs.release_mode || inputs.test_signing }}' -eq 'true') {
             $matches = @(Get-ChildItem -LiteralPath signed-installer -Filter $name -File -Recurse)
             if ($matches.Count -ne 1) { throw 'Expected exactly one signed installer.' }
             $installer = $matches[0]
@@ -406,7 +440,7 @@ jobs:
       - name: Upload Windows update bundle
         uses: actions/upload-artifact@v7
         with:
-          name: Spencer-Macro-Utilities-Windows.smu
+          name: ${{ inputs.test_signing && 'TEST-Spencer-Macro-Utilities-Windows.smu' || 'Spencer-Macro-Utilities-Windows.smu' }}
           path: release-files/Spencer-Macro-Utilities-Windows.smu
           archive: false
           if-no-files-found: error
@@ -414,13 +448,14 @@ jobs:
       - name: Upload Windows installer
         uses: actions/upload-artifact@v7
         with:
-          name: Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Windows.exe
+          name: ${{ inputs.test_signing && 'TEST-Spencer-Macro-Utilities' || 'Spencer-Macro-Utilities' }}-V${{ needs.prepare.outputs.app_version }}-Windows.exe
           path: release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Windows.exe
           archive: false
           if-no-files-found: error
 
   macos:
     name: Build universal macOS package
+    if: ${{ !inputs.test_signing }}
     needs: prepare
     runs-on: macos-latest
     permissions:
@@ -485,12 +520,12 @@ jobs:
           package_dir="out/build/macos-universal-release/package-macos"
           cp \
             "$package_dir/SpencerMacroUtilities-macOS-universal.zip" \
-            "release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS-universal.zip"
+            "release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS.zip"
           dmg_path="$package_dir/SpencerMacroUtilities-macOS-universal.dmg"
           if [[ -f "$dmg_path" ]]; then
             cp \
               "$dmg_path" \
-              "release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS-universal.dmg"
+              "release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS.dmg"
           elif [[ "${{ inputs.release_mode }}" == "true" ]]; then
             echo "The macOS DMG is required for release, but packaging did not produce it." >&2
             exit 1
@@ -501,7 +536,7 @@ jobs:
       - name: Verify macOS DMG integrity
         shell: bash
         run: |
-          dmg="release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS-universal.dmg"
+          dmg="release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS.dmg"
           if [[ -f "$dmg" ]]; then
             hdiutil verify "$dmg"
           elif [[ "${{ inputs.release_mode }}" == "true" ]]; then
@@ -512,16 +547,16 @@ jobs:
       - name: Upload macOS ZIP release asset
         uses: actions/upload-artifact@v7
         with:
-          name: Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS-universal.zip
-          path: release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS-universal.zip
+          name: Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS.zip
+          path: release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS.zip
           archive: false
           if-no-files-found: error
 
       - name: Upload macOS DMG release asset
-        if: ${{ hashFiles(format('release-files/Spencer-Macro-Utilities-V{0}-macOS-universal.dmg', needs.prepare.outputs.app_version)) != '' }}
+        if: ${{ hashFiles(format('release-files/Spencer-Macro-Utilities-V{0}-macOS.dmg', needs.prepare.outputs.app_version)) != '' }}
         uses: actions/upload-artifact@v7
         with:
-          name: Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS-universal.dmg
-          path: release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS-universal.dmg
+          name: Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS.dmg
+          path: release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-macOS.dmg
           archive: false
           if-no-files-found: error

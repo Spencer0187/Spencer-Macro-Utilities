@@ -274,7 +274,7 @@ class RustMacosStagingTest(unittest.TestCase):
         self.assertIn("if !state.status.auto_apply_supported", updater)
 
         for expected in (
-            'Spencer-Macro-Utilities-V${version}-macOS-universal.zip',
+            'Spencer-Macro-Utilities-V${version}-macOS.zip',
             "python3 scripts/generate_update_manifest.py",
         ):
             self.assertIn(expected, draft_release)

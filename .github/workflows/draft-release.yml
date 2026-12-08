@@ -72,14 +72,14 @@ jobs:
         shell: bash
         run: |
           version="${{ needs.build-packages.outputs.app_version }}"
-          linux_archive="Spencer-Macro-Utilities-V${version}-Linux-x86_64.zip"
-          macos_archive="Spencer-Macro-Utilities-V${version}-macOS-universal.zip"
+          linux_archive="Spencer-Macro-Utilities-V${version}-Linux.zip"
+          macos_archive="Spencer-Macro-Utilities-V${version}-macOS.zip"
           expected=(
             "Spencer-Macro-Utilities-Windows.smu"
             "Spencer-Macro-Utilities-V${version}-Windows.exe"
             "$linux_archive"
             "$macos_archive"
-            "Spencer-Macro-Utilities-V${version}-macOS-universal.dmg"
+            "Spencer-Macro-Utilities-V${version}-macOS.dmg"
             "update-manifest.json"
           )
           for asset in "${expected[@]}"; do
