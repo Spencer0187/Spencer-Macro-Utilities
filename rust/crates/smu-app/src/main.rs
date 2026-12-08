@@ -1596,6 +1596,9 @@ fn start_macos_app_services(
     parity_case: Option<&str>,
 ) -> (MacosPlatformServices, ProcessStatusService, ScriptAppServices) {
     let platform = MacosPlatformServices::new(shell_state, parity_case.is_none());
+    if parity_case.is_none() {
+        platform.permission_setup.begin_accessibility_setup();
+    }
     let process_status = macos_process_status(&platform);
     let script_app = start_macos_script_app(saved_settings, shell_state, parity_case, &platform);
     (platform, process_status, script_app)

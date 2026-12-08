@@ -4,8 +4,12 @@ use crate::{
     CursorPosition, DisplayCapture, DisplayError, PixelColor, ScreenBounds,
     macos_display_index_for_point, macos_global_screen_bounds, macos_screen_bounds_from_edges,
 };
-use objc2_application_services::AXIsProcessTrusted;
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_application_services::{
+    AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt,
+};
+use objc2_core_foundation::{
+    CFBoolean, CFDictionary, CFRetained, CFString, CGPoint, CGRect, CGSize,
+};
 #[allow(deprecated)]
 use objc2_core_graphics::CGDisplayCreateImage;
 use objc2_core_graphics::{
@@ -104,6 +108,20 @@ fn active_monitor_refresh_rate() -> Option<i32> {
 pub fn accessibility_trusted() -> bool {
     // SAFETY: AXIsProcessTrusted takes no arguments and only queries current-process trust state.
     unsafe { AXIsProcessTrusted() }
+}
+
+/// Ask macOS to register this application and display its native consent flow.
+#[must_use]
+pub fn request_accessibility_permission() -> bool {
+    if accessibility_trusted() {
+        return true;
+    }
+    // SAFETY: this is a documented process-lifetime CoreFoundation string.
+    let prompt_key = unsafe { kAXTrustedCheckOptionPrompt };
+    let options =
+        CFDictionary::<CFString, CFBoolean>::from_slices(&[prompt_key], &[CFBoolean::new(true)]);
+    // SAFETY: the dictionary contains the documented CFString -> CFBoolean option.
+    unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) }
 }
 
 #[must_use]

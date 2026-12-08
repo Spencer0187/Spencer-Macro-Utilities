@@ -33,7 +33,7 @@ fn status_from_permissions(
     let mut details = if accessibility_granted {
         String::new()
     } else {
-        "If SMU is not listed, use the + button to add this app. If an existing enabled entry does not work, reset the Accessibility entry and approve the current app again.".to_owned()
+        "Choose Open System Settings in the macOS permission dialog, then turn on SMU. If an existing enabled entry does not work, reset the Accessibility entry and approve SMU again.".to_owned()
     };
     if permission_repair_recommended {
         details.push_str(
@@ -41,6 +41,26 @@ fn status_from_permissions(
         );
     }
     MacosPermissionSetupStatus { accessibility_granted, summary, details, action_message }
+}
+
+/// One native authorization prompt per launch, unless the user explicitly resets the entry.
+#[derive(Debug, Default)]
+struct AccessibilityPromptGate {
+    issued: bool,
+}
+
+impl AccessibilityPromptGate {
+    const fn begin(&mut self, trusted: bool) -> bool {
+        if trusted || self.issued {
+            return false;
+        }
+        self.issued = true;
+        true
+    }
+
+    const fn reset(&mut self) {
+        self.issued = false;
+    }
 }
 
 fn permission_repair_marker_path(home: &Path) -> PathBuf {
@@ -57,10 +77,10 @@ fn app_bundle_from_executable(executable: &Path) -> Option<PathBuf> {
 #[cfg(target_os = "macos")]
 mod platform {
     use super::{
-        MacosPermissionSetupStatus, Path, PathBuf, app_bundle_from_executable,
-        permission_repair_marker_path, status_from_permissions,
+        AccessibilityPromptGate, MacosPermissionSetupStatus, Path, PathBuf,
+        app_bundle_from_executable, permission_repair_marker_path, status_from_permissions,
     };
-    use smu_display::macos::accessibility_trusted;
+    use smu_display::macos::{accessibility_trusted, request_accessibility_permission};
     use std::fs;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
@@ -145,6 +165,7 @@ mod platform {
     pub struct MacosPermissionSetupService {
         status: Mutex<MacosPermissionSetupStatus>,
         next_check: Mutex<Instant>,
+        prompt_gate: Mutex<AccessibilityPromptGate>,
         permission_repair_recommended: bool,
     }
 
@@ -160,6 +181,7 @@ mod platform {
             Self {
                 status: Mutex::new(status),
                 next_check: Mutex::new(Instant::now()),
+                prompt_gate: Mutex::new(AccessibilityPromptGate::default()),
                 permission_repair_recommended,
             }
         }
@@ -199,13 +221,35 @@ mod platform {
             lock(&self.status).clone()
         }
 
+        /// Start the native consent flow exactly once; macOS adds SMU to the list.
+        /// Do not open System Settings in parallel with the asynchronous native prompt.
+        pub fn begin_accessibility_setup(&self) {
+            let should_prompt = lock(&self.prompt_gate).begin(accessibility_trusted());
+            if should_prompt {
+                let _ = request_accessibility_permission();
+                self.refresh_with_message(
+                    "Choose Open System Settings in the macOS dialog and enable SMU.".to_owned(),
+                );
+            }
+        }
+
         pub fn request_accessibility(&self) {
-            // The system prompt is asynchronous. Opening Settings alongside it
-            // can leave a stale authorization dialog even after approval.
-            let message = if accessibility_trusted() {
-                "Accessibility is granted.".to_owned()
-            } else if open_accessibility_settings() {
-                "Enable SMU in Accessibility, or add this app with the + button if it is not listed. This window will close automatically.".to_owned()
+            if accessibility_trusted() {
+                self.refresh_with_message("Accessibility is granted.".to_owned());
+                return;
+            }
+            // Only an explicit subsequent click may reopen Settings. It never
+            // queues another native permission prompt.
+            let should_prompt = lock(&self.prompt_gate).begin(false);
+            if should_prompt {
+                let _ = request_accessibility_permission();
+                self.refresh_with_message(
+                    "Choose Open System Settings in the macOS dialog and enable SMU.".to_owned(),
+                );
+                return;
+            }
+            let message = if open_accessibility_settings() {
+                "Enable SMU in Accessibility. This window will close automatically.".to_owned()
             } else {
                 "Open System Settings > Privacy & Security > Accessibility to approve SMU."
                     .to_owned()
@@ -216,8 +260,9 @@ mod platform {
         pub fn reset_permission_entries(&self) {
             let message = match reset_tcc_service("Accessibility") {
                 Ok(()) => {
-                    let _ = open_accessibility_settings();
-                    "Accessibility entry reset. Approve SMU again.".to_owned()
+                    lock(&self.prompt_gate).reset();
+                    self.begin_accessibility_setup();
+                    "Accessibility entry reset. Approve SMU through the macOS dialog.".to_owned()
                 }
                 Err(error) => format!("Could not reset the Accessibility entry: {error}"),
             };
@@ -254,6 +299,20 @@ mod tests {
         assert!(!status.details.contains("Screen Recording"));
         assert!(status.details.contains("SMU was just updated."));
         assert_eq!(status.action_message, "action");
+    }
+
+    #[test]
+    fn native_prompt_is_once_per_launch_unless_explicitly_reset() {
+        let mut gate = AccessibilityPromptGate::default();
+        assert!(!gate.begin(true));
+        assert!(gate.begin(false));
+        for _ in 0..20 {
+            assert!(!gate.begin(false));
+            assert!(!gate.begin(true));
+        }
+        gate.reset();
+        assert!(gate.begin(false));
+        assert!(!gate.begin(false));
     }
 
     #[test]
