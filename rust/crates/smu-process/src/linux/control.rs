@@ -239,14 +239,15 @@ impl ProcCgroupProcessControl {
     }
 
     fn process_tree(&self, root_pid: u32) -> Vec<u32> {
-        let Ok(records) = ProcDiscovery::new(&self.proc_root).snapshot() else {
-            return Vec::new();
-        };
-        // Rosemary runs the guest's threads in the host itself. Its other guest
-        // processes (including a potentially shared server) are not Player threads.
-        if records.iter().any(|record| record.pid == root_pid && record.rosemary_player) {
+        let discovery = ProcDiscovery::new(&self.proc_root);
+        // Verify the selected PID directly: Rosemary's Player threads share one
+        // host, so enumerating every process on each freeze is unnecessary.
+        if discovery.record_for_pid(root_pid).rosemary_player {
             return vec![root_pid];
         }
+        let Ok(records) = discovery.snapshot() else {
+            return Vec::new();
+        };
         process_tree_from_records(root_pid, &records)
     }
 
@@ -653,6 +654,32 @@ mod tests {
         ];
         assert_eq!(process_tree_from_records(10, &records), [10, 11, 12, 13]);
         assert!(process_tree_from_records(99, &records).is_empty());
+    }
+
+    #[test]
+    fn rosemary_player_fast_path_suspends_only_the_verified_host() {
+        use std::os::unix::fs::symlink;
+        let (root, proc_root, cgroup_root) = temp_roots("rosemary-fast-path");
+        write_proc(&proc_root, 20, 1, 0, "plain.scope");
+        write_proc(&proc_root, 21, 20, 0, "plain.scope");
+        let bundle = root.join("RobloxPlayer.app");
+        for relative in ["Contents/MacOS/RobloxPlayer", "Contents/Resources/ssl/cacert.pem"] {
+            let file = bundle.join(relative);
+            fs::create_dir_all(file.parent().expect("parent")).expect("bundle directory");
+            fs::write(file, "").expect("bundle file");
+        }
+        symlink("/custom/bin/rosemary", proc_root.join("20/exe")).expect("host executable");
+        fs::write(
+            proc_root.join("20/cmdline"),
+            format!("/custom/bin/rosemary\0{}\0", bundle.display()),
+        )
+        .expect("launch target");
+        let sender = Arc::new(FakeSignalSender::with_existing(&[20, 21]));
+        let control = control_with_signals(&proc_root, &cgroup_root, sender.clone());
+        assert!(control.suspend(20));
+        assert!(control.resume(20));
+        assert_eq!(sender.events(), [(20, libc::SIGSTOP), (20, libc::SIGCONT)]);
+        fs::remove_dir_all(root).expect("fixture cleanup");
     }
 
     #[test]

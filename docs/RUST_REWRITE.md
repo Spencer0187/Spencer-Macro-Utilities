@@ -1014,6 +1014,31 @@ magic constants. Pixel parity is the requirement, not preservation of the old im
   for characterization. Windows/macOS treat confirmed process exit as release; native
   process-control execution there still requires validation.
 
+## December 7 suspension stress and latency measurements
+
+- Release-mode native Fedora testing used disposable processes in both the session
+  scope (SIGSTOP/SIGCONT) and a delegated systemd app scope (cgroup v2).
+  Each backend completed 300 timed cycles, 100 duplicate/independent-target
+  interleavings, and 800 rapid cycles across four concurrent workers without
+  failure. Exited-target cleanup succeeded.
+- Reproduced unresolved bugs: separately freezing a generic parent and its child
+  then resuming only the child releases it despite the parent still being held
+  (both backends); sending SIGCONT externally invalidates the backend's tracked
+  state and a repeat suspend can falsely return success. These require
+  shared member ownership and repeat-request reconciliation respectively.
+- Rosemary's verified single-host fast path now inspects just the selected PID
+  instead of constructing a complete procfs snapshot. On the live Player with
+  116 threads, 200 cycles per configuration measured the median suspend call
+  at 2.708 ms before and 0.047 ms after; observed all-thread stop median
+  improved from 3.248 ms to 0.589 ms (p95 3.926 -> 0.951 ms, p99 4.316 ->
+  1.020 ms). A direct SIGSTOP control measured 0.630 ms median in the second
+  run. Polling procfs thread state contributes to observed latency; these are
+  backend-level measurements, not physical-hotkey-to-frame timings.
+- The generic suspend path still enumerates the process table: before the
+  targeted optimization, median observed stop was 2.628 ms for a disposable
+  signal target and 2.717 ms for the cgroup target. Native privileged Sober
+  and Windows/macOS stress tests remain outstanding.
+
 ## Release cutover readiness
 
 Application-code parity is complete enough that the remaining work is release promotion rather than another
