@@ -805,6 +805,7 @@ struct DynamicRefreshControl {
 }
 
 pub struct WindowsLagSwitchBackend {
+    lifecycle: Mutex<()>,
     inner: Arc<WindowsBackendInner>,
     refresh: Arc<DynamicRefreshControl>,
     refresh_worker: Mutex<Option<JoinHandle<()>>>,
@@ -827,6 +828,7 @@ impl WindowsLagSwitchBackend {
         roblox_log: Option<Arc<dyn RobloxLogSource>>,
     ) -> Self {
         Self {
+            lifecycle: Mutex::new(()),
             inner: Arc::new(WindowsBackendInner {
                 state: Mutex::new(WindowsBackendState::default()),
                 process_discovery,
@@ -838,6 +840,7 @@ impl WindowsLagSwitchBackend {
     }
 
     pub fn init(&self) -> bool {
+        let _lifecycle = lock_mutex(&self.lifecycle);
         if lock_mutex(&self.inner.state).driver_enabled {
             return true;
         }
@@ -901,6 +904,7 @@ impl WindowsLagSwitchBackend {
     }
 
     pub fn shutdown(&self) {
+        let _lifecycle = lock_mutex(&self.lifecycle);
         self.stop_refresh_worker();
         let packet_worker = {
             let mut state = lock_mutex(&self.inner.state);

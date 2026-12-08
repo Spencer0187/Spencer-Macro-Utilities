@@ -1816,12 +1816,19 @@ impl LagSwitchControl for WindowsLagSwitchControlAdapter {
 }
 
 #[cfg(target_os = "windows")]
+struct WindowsLagSwitchTransition {
+    starting: bool,
+    worker: std::thread::JoinHandle<bool>,
+}
+
+#[cfg(target_os = "windows")]
 struct WindowsLagSwitchServices {
     backend: Arc<WindowsLagSwitchBackend>,
     enabled: Arc<AtomicBool>,
     control: Arc<dyn LagSwitchControl>,
     controller: lag_switch_runtime::LagSwitchController,
     overlay: windows_lag_overlay::WindowsLagOverlay,
+    transition: Option<WindowsLagSwitchTransition>,
 }
 
 #[cfg(target_os = "windows")]
@@ -1846,7 +1853,7 @@ impl WindowsLagSwitchServices {
             shell_state.lag_switch_controller_settings(),
         );
         let overlay = windows_lag_overlay::WindowsLagOverlay::new();
-        Self { backend, enabled, control, controller, overlay }
+        Self { backend, enabled, control, controller, overlay, transition: None }
     }
 
     fn script_network(&self) -> Arc<dyn LagSwitchControl> {
@@ -1854,12 +1861,23 @@ impl WindowsLagSwitchServices {
     }
 
     fn prepare_shell(&mut self, shell_state: &mut shell::ShellState) {
+        self.poll_transition(shell_state);
         let backend_enabled = self.enabled.load(Ordering::Acquire);
-        let actively_lagging = self.backend.is_blocking_active();
+        let transitioning = self.transition.is_some();
+        // The lifecycle worker may be inside a blocking native operation.
+        // Do not acquire its backend state lock to render a progress label.
+        let actively_lagging = !transitioning && self.backend.is_blocking_active();
         shell_state.set_lag_switch_backend(lag_switch::BackendState {
             enabled: backend_enabled,
             available: self.backend.is_available(),
             actively_lagging,
+            transition: self.transition.as_ref().map(|task| {
+                if task.starting {
+                    lag_switch::DriverTransition::Starting
+                } else {
+                    lag_switch::DriverTransition::Stopping
+                }
+            }),
         });
         let overlay_settings = shell_state.windows_lag_overlay_settings();
         if let Some(resolved_x) =
@@ -1867,17 +1885,20 @@ impl WindowsLagSwitchServices {
         {
             shell_state.set_windows_lag_overlay_x(resolved_x);
         }
-        if self.controller.take_helper_prompt_request() {
+        if !transitioning && self.controller.take_helper_prompt_request() {
             self.report_init_failure(shell_state);
         }
     }
 
     fn finish_shell(
-        &self,
+        &mut self,
         action: Option<&shell::ShellAction>,
         shell_state: &mut shell::ShellState,
     ) {
         self.controller.update_settings(shell_state.lag_switch_controller_settings());
+        if self.transition.is_some() {
+            return;
+        }
         let (selector, take_all_process_ids) = shell_state.script_process_target();
         self.backend.set_process_target(selector, take_all_process_ids);
         if action == Some(&shell::ShellAction::ToggleLagSwitchBackend) {
@@ -1885,17 +1906,47 @@ impl WindowsLagSwitchServices {
         }
     }
 
-    fn handle_toggle(&self, shell_state: &mut shell::ShellState) {
-        if self.enabled.load(Ordering::Acquire) {
-            self.backend.shutdown();
-            self.enabled.store(false, Ordering::Release);
+    fn handle_toggle(&mut self, shell_state: &mut shell::ShellState) {
+        if self.transition.is_some() {
             return;
         }
-        self.backend.set_base_config(shell_state.lag_switch_controller_settings().config);
-        let initialized = self.backend.init();
-        self.enabled.store(initialized, Ordering::Release);
-        if !initialized {
-            self.report_init_failure(shell_state);
+        let starting = !self.enabled.load(Ordering::Acquire);
+        let backend = Arc::clone(&self.backend);
+        let enabled = Arc::clone(&self.enabled);
+        let config = shell_state.lag_switch_controller_settings().config;
+        let worker = std::thread::Builder::new().name("smu-windivert-lifecycle".to_owned()).spawn(
+            move || {
+                if starting {
+                    backend.set_base_config(config);
+                    let initialized = backend.init();
+                    enabled.store(initialized, Ordering::Release);
+                    initialized
+                } else {
+                    backend.shutdown();
+                    enabled.store(false, Ordering::Release);
+                    true
+                }
+            },
+        );
+        match worker {
+            Ok(worker) => self.transition = Some(WindowsLagSwitchTransition { starting, worker }),
+            Err(error) => {
+                shell_state.push_warning(format!("Could not start WinDivert worker: {error}"));
+            }
+        }
+    }
+
+    fn poll_transition(&mut self, shell_state: &mut shell::ShellState) {
+        if self.transition.as_ref().is_none_or(|task| !task.worker.is_finished()) {
+            return;
+        }
+        if let Some(task) = self.transition.take() {
+            match task.worker.join() {
+                Ok(false) if task.starting => self.report_init_failure(shell_state),
+                Ok(_) => {}
+                Err(_) => shell_state
+                    .push_critical("WinDivert initialization worker terminated unexpectedly."),
+            }
         }
     }
 
@@ -1919,6 +1970,9 @@ impl WindowsLagSwitchServices {
     fn shutdown(&mut self) {
         self.overlay.shutdown();
         self.controller.stop();
+        if let Some(task) = self.transition.take() {
+            let _ = task.worker.join();
+        }
         self.backend.shutdown();
         self.enabled.store(false, Ordering::Release);
     }

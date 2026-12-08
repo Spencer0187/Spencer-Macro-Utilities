@@ -1,7 +1,7 @@
 //! Incremental Roblox player-log discovery and compatibility parsing.
 
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -485,7 +485,7 @@ impl RobloxLogReader {
 
     fn parse_active(&mut self, capture_lines: bool) -> Option<(Vec<String>, LogParserState)> {
         let parser = self.parser.as_mut()?;
-        let mut file = File::open(&self.active_path).ok()?;
+        let mut file = BufReader::with_capacity(64 * 1024, File::open(&self.active_path).ok()?);
         file.seek(SeekFrom::Start(u64::from(parser.last_idx))).ok()?;
         let mut lines = Vec::new();
         let mut chunk = [0_u8; CPP_LINE_BUFFER_PAYLOAD];
@@ -520,17 +520,23 @@ impl RobloxLogReader {
 }
 
 fn read_cpp_fgets_chunk(
-    file: &mut File,
+    file: &mut impl BufRead,
     buffer: &mut [u8; CPP_LINE_BUFFER_PAYLOAD],
 ) -> std::io::Result<usize> {
     let mut read = 0;
     while read < buffer.len() {
-        let count = file.read(&mut buffer[read..=read])?;
-        if count == 0 {
+        let available = file.fill_buf()?;
+        if available.is_empty() {
             break;
         }
+        let limit = available.len().min(buffer.len() - read);
+        let bytes = &available[..limit];
+        let count = bytes.iter().position(|&byte| byte == b'\n').map_or(limit, |index| index + 1);
+        let ends_line = bytes[count - 1] == b'\n';
+        buffer[read..read + count].copy_from_slice(&bytes[..count]);
+        file.consume(count);
         read += count;
-        if buffer[read - 1] == b'\n' {
+        if ends_line {
             break;
         }
     }
@@ -642,6 +648,30 @@ mod tests {
         assert!(truncated.started_new_log);
         assert_eq!(truncated.lines, ["rotated console message"]);
         fs::remove_dir_all(directory).expect("temporary log directory should be removable");
+    }
+
+    #[test]
+    fn buffered_chunks_match_legacy_fgets_boundaries() {
+        use super::{CPP_LINE_BUFFER_PAYLOAD, read_cpp_fgets_chunk};
+        use std::io::{BufReader, Cursor};
+        let mut data = vec![b'x'; CPP_LINE_BUFFER_PAYLOAD];
+        data.extend_from_slice(b"\r\nshort\n");
+        data.extend(std::iter::repeat_n(b'y', CPP_LINE_BUFFER_PAYLOAD * 2 + 17));
+        let mut source = BufReader::with_capacity(37, Cursor::new(&data));
+        let mut actual = Vec::new();
+        let mut buffer = [0; CPP_LINE_BUFFER_PAYLOAD];
+        loop {
+            let count = read_cpp_fgets_chunk(&mut source, &mut buffer).expect("read fixture");
+            if count == 0 {
+                break;
+            }
+            actual.push(buffer[..count].to_vec());
+        }
+        let mut expected = Vec::new();
+        for line in data.split_inclusive(|&byte| byte == b'\n') {
+            expected.extend(line.chunks(CPP_LINE_BUFFER_PAYLOAD).map(<[u8]>::to_vec));
+        }
+        assert_eq!(actual, expected);
     }
 
     #[test]

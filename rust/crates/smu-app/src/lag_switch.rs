@@ -67,6 +67,13 @@ pub struct OverlayState {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OverlayState;
 
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug)]
+pub enum DriverTransition {
+    Starting,
+    Stopping,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BackendState {
     pub enabled: bool,
@@ -74,6 +81,8 @@ pub struct BackendState {
     // Windows uses WinDivert running state instead of helper availability.
     pub available: bool,
     pub actively_lagging: bool,
+    #[cfg(target_os = "windows")]
+    pub transition: Option<DriverTransition>,
 }
 
 #[derive(Debug)]
@@ -112,7 +121,13 @@ impl Default for LagSwitchUiState {
                 directions: DirectionPair { inbound: true, outbound: true },
             },
             overlay: default_overlay(),
-            backend: BackendState { enabled: false, available: false, actively_lagging: false },
+            backend: BackendState {
+                enabled: false,
+                available: false,
+                actively_lagging: false,
+                #[cfg(target_os = "windows")]
+                transition: None,
+            },
         }
     }
 }
@@ -622,6 +637,16 @@ fn render_backend_status(ui: &Ui, state: BackendState, theme: &ThemeDefinition) 
     };
     #[cfg(not(target_os = "linux"))]
     let button_label = if state.enabled { "Disable WinDivert" } else { "Enable WinDivert" };
+
+    #[cfg(target_os = "windows")]
+    if let Some(transition) = state.transition {
+        let _disabled = ui.begin_disabled();
+        ui.button(match transition {
+            DriverTransition::Starting => "Starting WinDivert...",
+            DriverTransition::Stopping => "Stopping WinDivert...",
+        });
+        return false;
+    }
 
     let clicked = ui.button(button_label);
     ui.same_line();
