@@ -376,7 +376,7 @@ mod tests {
 
     #[test]
     fn equal_and_ahead_versions_skip_manifest_fetch() {
-        let fixture = contract_fixture("3.4.0", "3.4.0", "Spencer-Macro-Utilities-Windows.zip");
+        let fixture = contract_fixture("3.4.0", "3.4.0", "Spencer-Macro-Utilities-Windows.smu");
         for (local, message) in [
             ("3.4.0", "You are running the latest version."),
             ("9.0.0", "This build is newer than the latest public release."),
@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn exact_release_version_fetches_tag_specific_contract_and_rejects_noncanonical_input() {
-        let fixture = contract_fixture("3.4.1", "3.4.0", "Spencer-Macro-Utilities-Windows.zip");
+        let fixture = contract_fixture("3.4.1", "3.4.0", "Spencer-Macro-Utilities-Windows.smu");
         let release_url = format!("{RELEASE_BY_TAG_API_PREFIX}3.4.1");
         let transport = FakeTransport::default()
             .ok(&release_url, fixture.release)
@@ -416,7 +416,7 @@ mod tests {
 
     #[test]
     fn exact_release_version_rejects_mismatched_returned_tag() {
-        let fixture = contract_fixture("3.4.2", "3.4.0", "Spencer-Macro-Utilities-Windows.zip");
+        let fixture = contract_fixture("3.4.2", "3.4.0", "Spencer-Macro-Utilities-Windows.smu");
         let release_url = format!("{RELEASE_BY_TAG_API_PREFIX}3.4.1");
         let transport = FakeTransport::default()
             .ok(&release_url, fixture.release)
@@ -433,7 +433,7 @@ mod tests {
 
     #[test]
     fn available_update_fetches_manifest_and_selects_package() {
-        let fixture = contract_fixture("3.4.1", "3.4.0", "Spencer-Macro-Utilities-Windows.zip");
+        let fixture = contract_fixture("3.4.1", "3.4.0", "Spencer-Macro-Utilities-Windows.smu");
         let transport = FakeTransport::default()
             .ok(LATEST_RELEASE_API_URL, fixture.release)
             .ok(&fixture.manifest_url, fixture.manifest);
@@ -445,14 +445,14 @@ mod tests {
         assert_eq!(status.message, "An update is available.");
         assert_eq!(
             status.selected_asset.as_ref().map(|asset| asset.name.as_str()),
-            Some("Spencer-Macro-Utilities-Windows.zip")
+            Some("Spencer-Macro-Utilities-Windows.smu")
         );
         assert_eq!(checker.transport().requests.len(), 2);
     }
 
     #[test]
     fn old_updater_requires_manual_install() {
-        let fixture = contract_fixture("3.5.0", "3.4.0", "Spencer-Macro-Utilities-Windows.zip");
+        let fixture = contract_fixture("3.5.0", "3.4.0", "Spencer-Macro-Utilities-Windows.smu");
         let transport = FakeTransport::default()
             .ok(LATEST_RELEASE_API_URL, fixture.release)
             .ok(&fixture.manifest_url, fixture.manifest);
@@ -470,7 +470,7 @@ mod tests {
 
     #[test]
     fn platform_package_and_launch_mode_messages_remain_distinct() {
-        let fixture = contract_fixture("3.4.1", "3.4.0", "Spencer-Macro-Utilities-Windows.zip");
+        let fixture = contract_fixture("3.4.1", "3.4.0", "Spencer-Macro-Utilities-Windows.smu");
         let transport = FakeTransport::default()
             .ok(LATEST_RELEASE_API_URL, fixture.release.clone())
             .ok(&fixture.manifest_url, fixture.manifest.clone());
@@ -521,7 +521,7 @@ mod tests {
         assert!(!status.check_succeeded);
         assert_eq!(status.message, "offline");
 
-        let fixture = contract_fixture("3.4.1", "3.4.0", "Spencer-Macro-Utilities-Windows.zip");
+        let fixture = contract_fixture("3.4.1", "3.4.0", "Spencer-Macro-Utilities-Windows.smu");
         let transport = FakeTransport::default()
             .ok(LATEST_RELEASE_API_URL, fixture.release)
             .error(&fixture.manifest_url, "manifest offline");
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn manifest_size_must_match_release_metadata() {
-        let fixture = contract_fixture("3.4.1", "3.4.0", "Spencer-Macro-Utilities-Windows.zip");
+        let fixture = contract_fixture("3.4.1", "3.4.0", "Spencer-Macro-Utilities-Windows.smu");
         let transport = FakeTransport::default()
             .ok(LATEST_RELEASE_API_URL, fixture.release)
             .ok(&fixture.manifest_url, b"{}".to_vec());

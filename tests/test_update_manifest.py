@@ -16,28 +16,22 @@ SPEC.loader.exec_module(MANIFEST)
 
 
 class UpdateManifestTests(unittest.TestCase):
-    def test_v340_legacy_asset_casing_and_v341_cleanup(self) -> None:
-        self.assertEqual(
-            MANIFEST.official_update_assets("3.4.0"),
-            {
-                "windows-x64": "Spencer-Macro-Utilities-Windows.zip",
-                "linux-x86_64": "Spencer-Macro-Utilities-V3.4.0-Linux-x86_64.ZIP",
-                "macos-universal": "Spencer-Macro-Utilities-V3.4.0-macOS-universal.ZIP",
-            },
-        )
-        v340_assets = MANIFEST.official_update_assets("3.4.0")
-        self.assertEqual(
-            [name for name in v340_assets.values() if name.endswith(".zip")],
-            ["Spencer-Macro-Utilities-Windows.zip"],
-        )
-        self.assertEqual(
-            MANIFEST.official_update_assets("3.4.1"),
-            {
-                "windows-x64": "Spencer-Macro-Utilities-Windows.zip",
-                "linux-x86_64": "Spencer-Macro-Utilities-V3.4.1-Linux-x86_64.zip",
-                "macos-universal": "Spencer-Macro-Utilities-V3.4.1-macOS-universal.zip",
-            },
-        )
+    def test_release_assets_avoid_legacy_windows_zip_selection(self) -> None:
+        for version in ("3.4.0", "3.4.1"):
+            assets = MANIFEST.official_update_assets(version)
+            self.assertEqual(assets, {
+                "windows-x64": "Spencer-Macro-Utilities-Windows.smu",
+                "linux-x86_64": f"Spencer-Macro-Utilities-V{version}-Linux-x86_64.zip",
+                "macos-universal": f"Spencer-Macro-Utilities-V{version}-macOS-universal.zip",
+            })
+            # Mirrors the legacy Windows selector's ZIP and platform exclusions.
+            windows_candidates = [
+                name for name in assets.values()
+                if name.lower().endswith(".zip")
+                and not any(token in name.lower() for token in
+                            ("linux", "appimage", "macos", "mac-os", "darwin", "osx", "universal"))
+            ]
+            self.assertEqual(windows_candidates, [])
 
     def test_build_manifest_uses_only_official_updater_assets(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

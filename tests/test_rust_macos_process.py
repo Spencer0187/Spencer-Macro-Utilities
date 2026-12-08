@@ -29,7 +29,7 @@ class RustMacosProcessTests(unittest.TestCase):
             "autoreleasepool",
             "NSWorkspace::sharedWorkspace()",
             ".runningApplications()",
-            "NSRunningApplication::runningApplicationWithProcessIdentifier",
+            "libc::kill(pid, 0)",
             ".localizedName()",
             ".bundleIdentifier()",
             ".executableURL()",

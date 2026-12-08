@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Package a staged Rust Windows SMU runtime into the future release ZIP layout.
-
-This is intentionally used only by the Rust rewrite validation workflow until the
-signed production Windows release switches from the legacy C++ executable.
-"""
+"""Package a staged Rust Windows runtime as a ZIP-format SMU update bundle."""
 
 from __future__ import annotations
 
@@ -96,7 +92,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     output = package_bundle(args.root.resolve(), args.stage_dir.resolve(), args.output.resolve())
-    print(f"Packaged Rust Windows validation bundle: {output}")
+    print(f"Packaged Rust Windows runtime bundle: {output}")
     return 0
 
 

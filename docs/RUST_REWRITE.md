@@ -1210,7 +1210,34 @@ Accessibility onboarding were verified on Apple Silicon earlier in this
 session. Windows production packaging, signing, standalone executable policy,
 and auto-update security/rollback acceptance remain release gates below.
 
-## Release cutover readiness
+## December 7 Windows production packaging candidate
+
+The production workflow now stages Rust instead of the C++ Windows executable.
+It signs the SMU app/helper first, packages their exact bytes and upstream
+runtime into the `.smu` ZIP-format update asset, builds a self-contained
+per-user Inno Setup installer, then signs the installer separately. Both
+SignPath artifact configurations need approval on the existing project.
+The legacy V3.4.0 Rust filename migration and draft ZIP casing workaround
+are removed. The V3.3.x Windows selector rejects all remaining release assets
+and presents its existing manual-download prompt; the older V3.2.x generation
+is no longer a supported migration target. Settings remain in the existing
+LocalAppData directory outside the install tree. Windows auto-apply remains
+disabled pending authenticated update/rollback acceptance.
+
+Native Windows 11 testing through SSH (without desktop input) passed the
+100-cycle suspension stress regression. Median API-call latency was 71.518 us
+suspend and 65.651 us resume; P95 was 135.772/142.477 us and P99 was
+167.619/228.242 us. The VM uses disposable heartbeat children, not the GUI
+agent's target. Inno Setup 6.7.1 compiled a real Windows runtime payload into
+an unsigned 6.8 MiB installer under isolated Wine. The installed 23 runtime
+and notice files matched the archive byte-for-byte; install, reinstall and
+uninstall preserved the profile sentinel in the actual user's LocalAppData.
+Native Windows verified the installer PE metadata. A native installer
+smoke test is wired into the production CI job. All 703 Linux workspace
+tests and 115 Python contract tests passed; strict app/updater Clippy
+passed. Production signing and the new CI installer job have not run.
+
+## Historical release cutover checklist (superseded by the entries above)
 
 Application-code parity is complete enough that the remaining work is release promotion rather than another
 behavioral rewrite pass. Keep these gates separate so a packaging/signing mistake cannot accidentally enable

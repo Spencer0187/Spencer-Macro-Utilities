@@ -116,7 +116,7 @@ class RustMacosInputTests(unittest.TestCase):
             "CGEvent::tap_create",
             "CGEventTapLocation::SessionEventTap",
             "CGEventTapPlacement::HeadInsertEventTap",
-            "CGEventTapOptions::ListenOnly",
+            "CGEventTapOptions::Default",
             "CFMachPort::new_run_loop_source",
             "kCFRunLoopCommonModes",
             "CFRunLoop::run_in_mode",
@@ -129,7 +129,7 @@ class RustMacosInputTests(unittest.TestCase):
             "CGEventField::ScrollWheelEventDeltaAxis1",
             "KeyCode::MOUSE_WHEEL_UP",
             "KeyCode::MOUSE_WHEEL_DOWN",
-            "pending_transient.swap",
+            ".swap(KeyCode::NONE.raw(), Ordering::AcqRel)",
             "== INJECTED_EVENT_TAG",
             'name("smu-macos-input-tap".to_owned())',
         ):
@@ -141,9 +141,9 @@ class RustMacosInputTests(unittest.TestCase):
         )
         self.assertIn("use smu_input::macos::MacosInputDevice;", main)
         self.assertIn("input: Arc<MacosInputDevice>", main)
-        self.assertIn("let permission_status = permission_setup.prepare()", main)
-        self.assertIn("let accessibility_ready = permission_status.accessibility_granted", main)
-        self.assertIn("if accessibility_ready && screen_recording_ready", main)
+        self.assertIn("let status = self.permission_setup.prepare()", main)
+        self.assertIn("let input_ready = status.accessibility_granted && self.input.is_initialized()", main)
+        self.assertIn("if status.accessibility_granted", main)
         self.assertIn("macos_platform.prepare_shell(shell_state)", main)
         self.assertNotIn("MacosInputInjector", main)
         self.assertNotIn("MacosInputState", main)

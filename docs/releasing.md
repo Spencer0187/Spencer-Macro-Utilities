@@ -13,7 +13,19 @@ Configure these GitHub Actions secrets:
 | `SIGNPATH_PROJECT_SLUG` | Select the SMU SignPath project |
 | `SIGNPATH_SIGNING_POLICY` | Select the release signing policy |
 
-The SignPath project's `initial` artifact configuration must accept `Spencer-Macro-Utilities.exe`. The release workflow grants the SignPath action read-only access to the source Actions artifact and verifies the returned Authenticode signature before packaging it. Release staging renames the signed binary to `Spencer-Macro-Utilities-V<version>-Windows.exe` without modifying its bytes.
+Configure two SignPath artifact configurations in the existing SMU project:
+
+| Slug | Configuration |
+| --- | --- |
+| `rust-windows-bundle` | `scripts/signpath/rust-windows-bundle.xml` |
+| `rust-windows-installer` | `scripts/signpath/rust-windows-installer.xml` |
+
+The existing signing credentials/policy are reused. Configure and approve both
+artifact definitions and their PE metadata restrictions in SignPath before the
+first signed build. The first request signs the two SMU runtime EXEs. The
+second signs the complete Inno Setup installer embedding that signed runtime.
+No upstream DLL or driver is submitted for re-signing. All three SMU-owned
+EXEs must have valid Authenticode signatures under the same signer.
 
 The production Rust macOS ZIP and DMG are **ad-hoc-signed without a certificate**, via
 `scripts/package_rust_macos_release.sh`. They are not Apple Developer ID signed or notarized.
@@ -33,7 +45,7 @@ Set `SMU_MACOS_DMG_LAYOUT=finder` when a logged-in Finder desktop is available a
 custom window decoration is desired. The legacy C++ build and its original Finder DMG
 script remain available for comparison.
 
-## Rust Windows private validation (not yet a production release)
+## Rust Windows validation history
 
 The full Rust Windows x64 application now builds on a private, isolated GitHub Actions
 `windows-latest` MSVC runner. The first all-green run was
@@ -51,11 +63,10 @@ byte-identical `WinDivert64.sys` (required by the vendor DLL). The updater
 now requires both upstream DLLs to be byte-for-byte identical to installed
 versions (SHA-256), checks both project EXE signers, and preserves WinDivert's
 separate kernel-driver signer. New upstream DLL versions therefore require a
-manual update. Never turn on Windows auto-apply or replace the C++ release
-packaging until this conservative interim trust policy, installation bootstrap,
-local race/path security, and rollback have been adversarially reviewed and
-verified on native Windows. The standalone C++ direct-EXE download
-contract also remains unresolved for the multi-file Rust bundle.
+manual update. Windows auto-apply remains disabled until native update,
+trust and rollback acceptance. The production packaging workflow now builds
+the Rust runtime and a signed installer; actual SignPath configuration approval
+and a signed release-candidate run are still required.
 
 ## Prepare a release
 
@@ -73,7 +84,9 @@ contract also remains unresolved for the multi-file Rust bundle.
 
 2. Run **Actions -> Build Draft Release**, then write the release notes directly in the generated GitHub draft before publishing it. The draft starts with a placeholder and a generated comparison link.
 
-3. Do **not** bump `.github/autoupdaterurl` after V3.4.0. It is intentionally frozen to the V3.4.0 `Spencer-Macro-Utilities-Windows.zip`. Keep the otherwise-ignored `?legacy={VERSION}` query placeholder: V3.0 rejects updater configuration that contains no `{VERSION}` token, while GitHub release downloads tolerate the resulting query parameter. The one-release root-level `suspend.exe` layout then lets V3.0/V3.1 clients cross onto the modern updater generation.
+3. The pre-V3.3 migration bridge is retired. The historical
+   `.github/autoupdaterurl` is left untouched for the C++ compatibility archive;
+   it is no longer a supported upgrade endpoint.
 
 4. Validate synchronized metadata and local tooling:
 
@@ -88,42 +101,24 @@ contract also remains unresolved for the multi-file Rust bundle.
 
 5. Push the release commit, open **Actions -> Build Draft Release**, and run the workflow from that exact branch or commit.
 
-## V3.4.0 one-release Windows migration bridge
+## Windows migration from V3.3.x
 
-V3.4.0 is the final automatic migration window for the pre-manifest Windows updater generations. There is no separate ugly bridge asset: for **V3.4.0 only**, the normal `Spencer-Macro-Utilities-Windows.zip` itself uses the historical root-level layout:
+V3.3.x selects Windows update assets by ZIP filename and tries to extract only
+`suspend.exe`. The Rust runtime cannot be installed by that mechanism.
 
-```text
-Spencer-Macro-Utilities-Windows.zip
-├── suspend.exe
-├── README.md
-├── LICENSE
-├── PRIVACY.md
-├── THIRD_PARTY_NOTICES.md
-└── licenses/...
-```
+The first Rust Windows release uses a self-contained installer EXE and a
+ZIP-format update bundle ending in `.smu`, not `.zip`. The other platform
+archives retain their normal platform-specific ZIP names. V3.3.x therefore
+finds no compatible Windows asset and displays **Open download page** in its
+existing update notification. No bootstrap executable or one-time filename
+migration is needed. V3.2.x and older are no longer supported for migration.
 
-The `suspend.exe` bytes are the same signed V3.4.0 executable as the correctly named direct download. On startup, before any GUI/backend/macro initialization, V3.4.0 detects when its executable basename is exactly `suspend.exe`, copies itself to `Spencer-Macro-Utilities-V3.4.0-Windows.exe`, exits, deletes the legacy filename after Windows releases the image lock, and relaunches the correctly named executable.
-
-`app/main_windows.cpp` contains an intentional compile-time tripwire requiring `SMU_VERSION_STRING == "3.4.0"`. **The V3.4.0 filename-migration block must be deleted when bumping to V3.4.1.** A Windows V3.4.1 build should fail until that cleanup is performed.
-
-The compatibility requirements differ by old updater generation:
-
-- V3.0/V3.1 read `.github/autoupdaterurl`, which is permanently pinned to the V3.4.0 `Spencer-Macro-Utilities-Windows.zip` with a compatibility `?legacy={VERSION}` query token. V3.0 requires that placeholder to exist; after substitution GitHub ignores the query value and serves the same release asset.
-- V3.2 blindly chooses the first release asset whose filename ends with the exact case-sensitive suffix `.zip`. GitHub release JSON does **not** preserve upload order, so V3.4.0 makes the Linux/macOS updater archives end in uppercase `.ZIP`. `Spencer-Macro-Utilities-Windows.zip` is therefore the only asset V3.2 considers, independent of GitHub ordering.
-- V3.3.x lowercases asset names before scoring them, so it still recognizes the V3.4.0 Linux/macOS `.ZIP` archives and selects `Spencer-Macro-Utilities-Windows.zip` on Windows; its root-level `suspend.exe` extraction therefore succeeds.
-
-This does **not** make V3.2/V3.3 permanently bridgeable after newer releases become `/releases/latest`. The intended policy is to leave V3.4.0 as the latest release for a migration window (roughly a month). After V3.4.1 is published, dormant V3.2/V3.3 installs that never crossed the V3.4.0 window may need to update manually from GitHub.
-
-Starting with V3.4.1, the same stable ZIP name switches to the final clean layout:
-
-```text
-Spencer-Macro-Utilities-Windows.zip
-└── Spencer-Macro-Utilities/
-    ├── Spencer-Macro-Utilities-V<version>-Windows.exe
-    └── ...
-```
-
-No normal V3.4.1+ package should contain `suspend.exe`, and release asset ordering no longer matters to V3.4+ clients.
+The installer uses per-user installation mode and defaults to
+`%LOCALAPPDATA%\Programs\Spencer Macro Utilities`. Profiles continue to live
+in `%LOCALAPPDATA%\Spencer Macro Utilities`. The installer neither replaces
+nor removes that configuration directory. Its only launch target is the
+installed `Spencer-Macro-Utilities.exe`; users should close their old SMU
+instance before installing and remove obsolete copies manually if desired.
 
 ## Modern updater contract
 
@@ -131,9 +126,9 @@ V3.4+ uses `update-manifest.json` as the authoritative automatic-update contract
 
 The updater entries are:
 
-- `windows-x64` -> `Spencer-Macro-Utilities-Windows.zip`
-- `linux-x86_64` -> V3.4.0 only: `Spencer-Macro-Utilities-V3.4.0-Linux-x86_64.ZIP`; V3.4.1+: `Spencer-Macro-Utilities-V<version>-Linux-x86_64.zip`
-- `macos-universal` -> V3.4.0 only: `Spencer-Macro-Utilities-V3.4.0-macOS-universal.ZIP`; V3.4.1+: `Spencer-Macro-Utilities-V<version>-macOS-universal.zip`
+- `windows-x64` -> `Spencer-Macro-Utilities-Windows.smu` (ZIP-format runtime bundle)
+- `linux-x86_64` -> `Spencer-Macro-Utilities-V<version>-Linux-x86_64.zip`
+- `macos-universal` -> `Spencer-Macro-Utilities-V<version>-macOS-universal.zip`
 
 Direct Windows EXEs, DMGs, DEBs, RPMs, Nix outputs, and contributor-added release assets are not selected merely because they are attached to a release. V3.4+ clients use only the artifact named by the matching manifest entry and verify its size and SHA-256.
 
@@ -141,16 +136,13 @@ Contributors may attach additional release assets after publication without chan
 
 ## What the workflow produces
 
-The V3.4.0 draft release contains six official files:
-
-- `Spencer-Macro-Utilities-Windows.zip` — V3.4.0-only compatibility layout with signed root-level `suspend.exe`; the executable self-migrates to `Spencer-Macro-Utilities-V3.4.0-Windows.exe` before showing the GUI.
-- `Spencer-Macro-Utilities-V3.4.0-Windows.exe` — direct signed Windows executable with the correct public filename immediately.
-- `Spencer-Macro-Utilities-V3.4.0-Linux-x86_64.ZIP` — AppImage, Debian package, Fedora/RHEL RPM, portable tarball, setup guide, notices, and checksums. The uppercase extension is a V3.4.0-only V3.2 compatibility detail.
-- `Spencer-Macro-Utilities-V3.4.0-macOS-universal.ZIP` — automatic-update macOS ZIP containing the branded app bundle. The uppercase extension is a V3.4.0-only V3.2 compatibility detail.
-- `Spencer-Macro-Utilities-V3.4.0-macOS-universal.dmg` — human-facing macOS installer image.
-- `update-manifest.json` — authoritative V3.4+ updater mapping and hashes.
-
-Starting with V3.4.1, the Windows ZIP switches to the clean nested/versioned layout and contains no `suspend.exe`; the Linux/macOS updater archives also return to the normal lowercase `.zip` extension.
+The draft release contains six official files:
+- `Spencer-Macro-Utilities-Windows.smu` — signed runtime executables, unchanged upstream libraries, driver aliases, assets, and notices in a ZIP-format update bundle.
+- `Spencer-Macro-Utilities-V<version>-Windows-Setup.exe` — signed, self-contained per-user installer.
+- `Spencer-Macro-Utilities-V<version>-Linux-x86_64.zip` — AppImage, Debian package, RPM, portable tarball, setup guide, notices, and checksums.
+- `Spencer-Macro-Utilities-V<version>-macOS-universal.zip` — macOS update ZIP.
+- `Spencer-Macro-Utilities-V<version>-macOS-universal.dmg` — human-facing installer image.
+- `update-manifest.json` — authoritative updater mapping and hashes.
 
 The caller creates or updates a draft GitHub release tagged `V<version>` with an inline placeholder and a comparison link to the previous published release. It never publishes the draft automatically.
 
@@ -160,10 +152,10 @@ Verify all of the following:
 
 - The exact expected asset set is present and non-empty.
 - `update-manifest.json` parses, names the expected Windows/Linux/macOS updater assets, and its byte sizes/SHA-256 values match the uploaded files.
-- Windows reports a valid SignPath Authenticode signature for the direct EXE and executable inside the portable ZIP.
-- For V3.4.0 only, `Spencer-Macro-Utilities-Windows.zip` is the **only** release asset whose filename ends with exact lowercase `.zip`; the Linux/macOS updater archives must end in uppercase `.ZIP`. This makes stock V3.2 select Windows independently of GitHub asset ordering. The Windows ZIP must contain signed root-level `suspend.exe`, and launching it must migrate/relaunch as `Spencer-Macro-Utilities-V3.4.0-Windows.exe` before the GUI appears.
-- For V3.4.0 only, end-to-end test copies of V3.0/V3.1 (where practical), V3.2.1, and V3.3.x can cross to V3.4.0. At minimum, validate a stock V3.2.1 client and a stock V3.3.0/V3.3.1 Windows client against a controlled test release before publishing the production release.
-- Before building V3.4.1, delete the V3.4.0-only migration block from `app/main_windows.cpp`; its compile-time tripwire is supposed to fail the Windows build until this happens. Verify the V3.4.1+ Windows ZIP uses `Spencer-Macro-Utilities/Spencer-Macro-Utilities-V<version>-Windows.exe` and contains no `suspend.exe`.
+- Windows reports valid SignPath Authenticode signatures for Setup, the installed SMU app and the update helper, with signer continuity.
+- The installed runtime matches the update bundle, and upstream libraries and drivers retain their original bytes.
+- A stock V3.3.x client offers **Open download page**, and installation preserves existing profiles.
+- Run a native Windows install/upgrade/uninstall smoke test. Do not enable automatic replacement merely because manual installation works.
 - The Rust macOS app contains both `arm64` and `x86_64` slices (including the updater helper and SDL3), is named `Spencer Macro Utilities.app`, and passes `codesign --verify --deep --strict` with an ad-hoc signature. Automatic installation must stay disabled without a stable signer.
 - Verify the DMG checksum and mount it to inspect the app and `/Applications` shortcut. The headless Rust DMG has a plain Finder layout; if `SMU_MACOS_DMG_LAYOUT=finder` is selected, also verify the decorated icon placement. Confirm the app does not attempt automatic replacement from a read-only DMG/App Translocation.
 - `nix flake check --no-update-lock-file` passes, and a trusted aarch64 builder validates the native aarch64 output when that build is part of the release process.

@@ -262,23 +262,31 @@ jobs:
             throw "Missing SignPath release secrets: $($missing -join ', ')"
           }
 
-      - name: Configure Windows build
-        run: cmake -S . -B build/windows -G "Visual Studio 18 2026" -A x64
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.98.0 --profile minimal
+      - name: Select pinned Rust toolchain
+        run: rustup override set 1.98.0
+      - name: Stage Rust Windows runtime
+        run: >-
+          python scripts/stage_rust_windows_app.py
+          --root .
+          --target-dir build/rust-windows-target
+          --stage-dir build/rust-windows-app
+          --profile release
 
-      - name: Build Windows app
-        run: cmake --build build/windows --config Release --target spencer_macro_utilities --parallel
-
-      - name: Upload unsigned executable for SignPath
+      - name: Upload owned runtime executables for SignPath
         if: inputs.release_mode
-        id: signpath-input
+        id: signpath-runtime
         uses: actions/upload-artifact@v7
         with:
-          name: signpath-input-${{ github.run_id }}-${{ github.run_attempt }}
-          path: build/windows/Release/Spencer-Macro-Utilities.exe
+          name: signpath-runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/rust-windows-app/Spencer-Macro-Utilities.exe
+            build/rust-windows-app/SMU-Update-Helper.exe
           if-no-files-found: error
           retention-days: 1
 
-      - name: Sign executable with SignPath
+      - name: Sign Rust runtime with SignPath
         if: inputs.release_mode
         uses: signpath/github-action-submit-signing-request@v2
         with:
@@ -286,191 +294,132 @@ jobs:
           project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
           signing-policy-slug: ${{ secrets.SIGNPATH_SIGNING_POLICY }}
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          github-artifact-id: ${{ steps.signpath-input.outputs.artifact-id }}
+          github-artifact-id: ${{ steps.signpath-runtime.outputs.artifact-id }}
           github-token: ${{ github.token }}
-          artifact-configuration-slug: initial
+          artifact-configuration-slug: rust-windows-bundle
           wait-for-completion: true
-          output-artifact-directory: signed
+          output-artifact-directory: signed-runtime
 
-      - name: Stage Windows packages
-        shell: pwsh
-        run: |
-          $version = '${{ needs.prepare.outputs.app_version }}'
-          $versionedName = "Spencer-Macro-Utilities-V${version}-Windows.exe"
-          $portableArchive = 'release-files/Spencer-Macro-Utilities-Windows.zip'
-
-          Remove-Item release-files -Recurse -Force -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force release-files | Out-Null
-          if ('${{ inputs.release_mode }}' -eq 'true') {
-            $executable = Get-ChildItem signed -Filter Spencer-Macro-Utilities.exe -File -Recurse |
-              Select-Object -First 1
-            if (-not $executable) {
-              throw 'SignPath did not return Spencer-Macro-Utilities.exe.'
-            }
-            $signature = Get-AuthenticodeSignature $executable.FullName
-            if ($signature.Status -ne 'Valid') {
-              throw "SignPath signature validation failed: $($signature.Status)"
-            }
-          } else {
-            $executable = Get-Item build/windows/Release/Spencer-Macro-Utilities.exe
-          }
-
-          $stageRoot = 'build/windows-release'
-          Remove-Item $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
-
-          # V3.4.0-ONLY LEGACY BRIDGE:
-          # Old V3.0-V3.3.x Windows updaters require a root-level suspend.exe.
-          # For this one release, the normal Windows ZIP itself is the bridge.
-          # V3.4.0 renames/relaunches itself before GUI initialization. As soon
-          # as the project version becomes 3.4.1, this branch is no longer used
-          # and the normal versioned nested layout below becomes the only format.
-          if ($version -eq '3.4.0') {
-            $stage = $stageRoot
-            $packagedExeName = 'suspend.exe'
-          } else {
-            $stage = "$stageRoot/Spencer-Macro-Utilities"
-            $packagedExeName = $versionedName
-          }
-
-          New-Item -ItemType Directory -Force $stage | Out-Null
-          Copy-Item $executable.FullName "$stage/$packagedExeName"
-          Copy-Item README.md "$stage/README.md"
-          Copy-Item LICENSE "$stage/LICENSE"
-          Copy-Item PRIVACY.md "$stage/PRIVACY.md"
-          Copy-Item THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"
-          New-Item -ItemType Directory -Force "$stage/licenses" | Out-Null
-          Copy-Item third_party/SDL/LICENSE.txt "$stage/licenses/SDL.txt"
-          Copy-Item `
-            third_party/appimage-runtime/LICENSE `
-            "$stage/licenses/AppImage-type2-runtime.txt"
-          Copy-Item `
-            platform/linux/nethelper/vendor/github.com/coreos/go-iptables/LICENSE `
-            "$stage/licenses/go-iptables-LICENSE.txt"
-          Copy-Item `
-            platform/linux/nethelper/vendor/github.com/coreos/go-iptables/NOTICE `
-            "$stage/licenses/go-iptables-NOTICE.txt"
-          Copy-Item `
-            third_party/windivert/LICENSE-LGPL-3.0.txt `
-            "$stage/licenses/WinDivert-LGPL-3.0.txt"
-
-          function New-ZipWithForwardSlashEntries {
-            param(
-              [Parameter(Mandatory = $true)][string]$SourceDirectory,
-              [Parameter(Mandatory = $true)][string]$DestinationPath,
-              [string]$EntryPrefix = ''
-            )
-
-            Add-Type -AssemblyName System.IO.Compression
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            $archive = [IO.Compression.ZipFile]::Open(
-              $DestinationPath,
-              [IO.Compression.ZipArchiveMode]::Create
-            )
-            try {
-              $root = (Resolve-Path -LiteralPath $SourceDirectory).Path.TrimEnd('\', '/')
-              foreach ($file in Get-ChildItem -LiteralPath $root -File -Recurse) {
-                $relativePath = $file.FullName.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
-                $entryName = if ([string]::IsNullOrEmpty($EntryPrefix)) {
-                  $relativePath
-                } else {
-                  "$EntryPrefix/$relativePath"
-                }
-                $entry = $archive.CreateEntry(
-                  $entryName,
-                  [IO.Compression.CompressionLevel]::Optimal
-                )
-                $input = [IO.File]::OpenRead($file.FullName)
-                $output = $entry.Open()
-                try {
-                  $input.CopyTo($output)
-                } finally {
-                  $output.Dispose()
-                  $input.Dispose()
-                }
-              }
-            } finally {
-              $archive.Dispose()
-            }
-          }
-
-          if ($version -eq '3.4.0') {
-            New-ZipWithForwardSlashEntries `
-              -SourceDirectory $stageRoot `
-              -DestinationPath $portableArchive
-          } else {
-            New-ZipWithForwardSlashEntries `
-              -SourceDirectory $stage `
-              -DestinationPath $portableArchive `
-              -EntryPrefix 'Spencer-Macro-Utilities'
-          }
-
-          # The direct download is always correctly branded/versioned, including V3.4.0.
-          Copy-Item $executable.FullName "release-files/$versionedName"
-
-      - name: Verify signed Windows packages
+      - name: Verify and stage signed runtime
         if: inputs.release_mode
         shell: pwsh
         run: |
+          $stage = 'build/rust-windows-app'
+          $signers = @()
+          foreach ($name in @('Spencer-Macro-Utilities.exe', 'SMU-Update-Helper.exe')) {
+            $matches = @(Get-ChildItem -LiteralPath signed-runtime -Filter $name -File -Recurse)
+            if ($matches.Count -ne 1) { throw "Expected exactly one returned signed file: $name" }
+            $signature = Get-AuthenticodeSignature -LiteralPath $matches[0].FullName
+            if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) {
+              throw "Invalid SMU runtime signature: $name ($($signature.Status))"
+            }
+            $signers += $signature.SignerCertificate.Thumbprint
+            Copy-Item -LiteralPath $matches[0].FullName -Destination "$stage/$name" -Force
+          }
+          if ($signers[0] -ne $signers[1]) { throw 'SMU runtime signer mismatch.' }
+          foreach ($name in @('SMCWinDivert64.sys', 'WinDivert64.sys')) {
+            $driver = Get-AuthenticodeSignature -LiteralPath "$stage/$name"
+            if ($driver.Status -ne 'Valid' -or $null -eq $driver.SignerCertificate) {
+              throw "Invalid upstream driver signature: $name ($($driver.Status))"
+            }
+            if ($driver.SignerCertificate.Thumbprint -eq $signers[0]) {
+              throw "Upstream driver must not be signed by SMU: $name"
+            }
+          }
+
+      - name: Package runtime and build Windows installer
+        shell: pwsh
+        run: |
           $version = '${{ needs.prepare.outputs.app_version }}'
-          $versionedName = "Spencer-Macro-Utilities-V${version}-Windows.exe"
-
-          $verifyDir = 'build/windows-release-verify'
-          Remove-Item $verifyDir -Recurse -Force -ErrorAction SilentlyContinue
-          Expand-Archive 'release-files/Spencer-Macro-Utilities-Windows.zip' $verifyDir
-
-          if ($version -eq '3.4.0') {
-            # V3.4.0-only compatibility layout. The executable is the same signed
-            # bytes as the direct download, temporarily exposed as suspend.exe.
-            $packageRoot = $verifyDir
-            $packagedExe = "$verifyDir/suspend.exe"
-            if (Test-Path -LiteralPath "$verifyDir/Spencer-Macro-Utilities" -PathType Container) {
-              throw 'V3.4.0 Windows ZIP must use the root-level legacy layout.'
-            }
-          } else {
-            $packageRoot = "$verifyDir/Spencer-Macro-Utilities"
-            $packagedExe = "$packageRoot/$versionedName"
-            if (Test-Path -LiteralPath "$verifyDir/suspend.exe" -PathType Leaf) {
-              throw 'suspend.exe must not appear in the V3.4.1+ Windows ZIP.'
-            }
+          New-Item -ItemType Directory -Force release-files | Out-Null
+          python scripts/package_rust_windows_bundle.py --root . --stage-dir build/rust-windows-app --output release-files/Spencer-Macro-Utilities-Windows.smu
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime packaging failed.' }
+          python -m zipfile -e release-files/Spencer-Macro-Utilities-Windows.smu build/windows-installer-payload
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime extraction failed.' }
+          $payload = (Resolve-Path 'build/windows-installer-payload/Spencer-Macro-Utilities').Path
+          $output = (New-Item -ItemType Directory -Force build/windows-installer-unsigned).FullName
+          $icon = (Resolve-Path 'resources/windows/smu.ico').Path
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
+            throw 'Inno Setup 6 compiler is not available on the runner.'
+          }
+          & $iscc "/DAppVersion=$version" "/DPayloadDir=$payload" "/DOutputDir=$output" "/DIconPath=$icon" scripts/windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
+          if (-not (Test-Path -LiteralPath "$output/Spencer-Macro-Utilities-Setup.exe")) {
+            throw 'Installer was not produced.'
           }
 
-          $signature = Get-AuthenticodeSignature $packagedExe
-          if ($signature.Status -ne 'Valid') {
-            throw "Packaged executable signature validation failed: $($signature.Status)"
-          }
-          @(
-            'LICENSE',
-            'PRIVACY.md',
-            'THIRD_PARTY_NOTICES.md',
-            'licenses/SDL.txt',
-            'licenses/AppImage-type2-runtime.txt',
-            'licenses/go-iptables-LICENSE.txt',
-            'licenses/go-iptables-NOTICE.txt',
-            'licenses/WinDivert-LGPL-3.0.txt'
-          ) | ForEach-Object {
-            if (-not (Test-Path -LiteralPath "$packageRoot/$_" -PathType Leaf)) {
-              throw "Packaged notice is missing: $_"
-            }
-          }
-
-          $directSignature = Get-AuthenticodeSignature "release-files/$versionedName"
-          if ($directSignature.Status -ne 'Valid') {
-            throw "Standalone executable signature validation failed: $($directSignature.Status)"
-          }
-
-      - name: Upload Windows portable ZIP
+      - name: Upload unsigned installer for SignPath
+        if: inputs.release_mode
+        id: signpath-installer
         uses: actions/upload-artifact@v7
         with:
-          name: Spencer-Macro-Utilities-Windows.zip
-          path: release-files/Spencer-Macro-Utilities-Windows.zip
+          name: signpath-installer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/windows-installer-unsigned/Spencer-Macro-Utilities-Setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign installer with SignPath
+        if: inputs.release_mode
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ secrets.SIGNPATH_SIGNING_POLICY }}
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          github-artifact-id: ${{ steps.signpath-installer.outputs.artifact-id }}
+          github-token: ${{ github.token }}
+          artifact-configuration-slug: rust-windows-installer
+          wait-for-completion: true
+          output-artifact-directory: signed-installer
+
+      - name: Verify installer and stage release assets
+        shell: pwsh
+        run: |
+          $version = '${{ needs.prepare.outputs.app_version }}'
+          $name = 'Spencer-Macro-Utilities-Setup.exe'
+          if ('${{ inputs.release_mode }}' -eq 'true') {
+            $matches = @(Get-ChildItem -LiteralPath signed-installer -Filter $name -File -Recurse)
+            if ($matches.Count -ne 1) { throw 'Expected exactly one signed installer.' }
+            $installer = $matches[0]
+            $signature = Get-AuthenticodeSignature -LiteralPath $installer.FullName
+            $app = Get-AuthenticodeSignature -LiteralPath 'build/rust-windows-app/Spencer-Macro-Utilities.exe'
+            if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate -or
+                $signature.SignerCertificate.Thumbprint -ne $app.SignerCertificate.Thumbprint) {
+              throw "Installer signature or signer continuity failed: $($signature.Status)"
+            }
+          } else {
+            $installer = Get-Item -LiteralPath "build/windows-installer-unsigned/$name"
+          }
+          $info = $installer.VersionInfo
+          if ($info.ProductName -ne 'Spencer Macro Utilities' -or
+              $info.FileDescription -ne 'Spencer Macro Utilities Setup' -or
+              $info.ProductVersion -ne $version) {
+            throw 'Unexpected installer PE metadata.'
+          }
+          Copy-Item -LiteralPath $installer.FullName -Destination "release-files/Spencer-Macro-Utilities-V$version-Windows-Setup.exe"
+
+      - name: Exercise final installer on the native Windows runner
+        shell: pwsh
+        run: |
+          $version = '${{ needs.prepare.outputs.app_version }}'
+          & ./scripts/windows/verify_installer.ps1 `
+            -Installer "release-files/Spencer-Macro-Utilities-V$version-Windows-Setup.exe" `
+            -PayloadDir 'build/windows-installer-payload/Spencer-Macro-Utilities'
+
+      - name: Upload Windows update bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: Spencer-Macro-Utilities-Windows.smu
+          path: release-files/Spencer-Macro-Utilities-Windows.smu
           archive: false
           if-no-files-found: error
 
-      - name: Upload standalone Windows executable
+      - name: Upload Windows installer
         uses: actions/upload-artifact@v7
         with:
-          name: Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Windows.exe
-          path: release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Windows.exe
+          name: Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Windows-Setup.exe
+          path: release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Windows-Setup.exe
           archive: false
           if-no-files-found: error
 

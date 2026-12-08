@@ -26,7 +26,7 @@ class RustMacosAppCompositionTests(unittest.TestCase):
         ):
             self.assertIn(expected, source)
 
-    def test_app_composition_gates_live_input_on_both_macos_privacy_permissions(self) -> None:
+    def test_app_composition_initializes_live_input_after_accessibility(self) -> None:
         source = (
             ROOT / "rust" / "crates" / "smu-app" / "src" / "main.rs"
         ).read_text(encoding="utf-8")
@@ -37,19 +37,19 @@ class RustMacosAppCompositionTests(unittest.TestCase):
             "Arc<MacosProcessService>",
             "permission_setup: macos_permission_setup::MacosPermissionSetupService",
             "let permission_setup = macos_permission_setup::MacosPermissionSetupService::new()",
-            "let permission_status = permission_setup.prepare()",
-            "let accessibility_ready = permission_status.accessibility_granted",
-            "let screen_recording_ready = permission_status.screen_recording_granted",
-            "permission_setup.require_restart_for_runtime()",
-            "if accessibility_ready && screen_recording_ready",
-            "match input.init()",
-            'missing.push("Accessibility")',
-            'missing.push("Screen Recording")',
-            "macOS macro input is disabled until",
+            "if permission_setup.prepare().accessibility_granted",
+            "let status = self.permission_setup.prepare()",
+            "let input_ready = status.accessibility_granted && self.input.is_initialized()",
+            "self.next_input_attempt.set(now + Duration::from_millis(500))",
+            "if status.accessibility_granted",
+            "let _ = self.input.init()",
+            "platform.permission_setup.begin_accessibility_setup()",
+            "macos_platform.input.is_initialized()",
+            "macos_builtin_runtime.is_none()",
             "fn start_macos_app_services",
             "fn start_macos_script_app",
             "fn start_macos_script_runtime",
-            "if !platform.input_ready",
+            "if !platform.input.is_initialized()",
             "fn prepare_shell(&self, shell_state: &mut shell::ShellState)",
             "keybind::InputSnapshot::capture",
             "macos_platform.prepare_shell(shell_state)",
@@ -58,7 +58,7 @@ class RustMacosAppCompositionTests(unittest.TestCase):
         ):
             self.assertIn(expected, source)
 
-    def test_macos_permission_recovery_matches_cpp_system_settings_tcc_and_relaunch_contract(self) -> None:
+    def test_macos_permission_recovery_uses_one_native_prompt_and_live_recheck(self) -> None:
         service = (
             ROOT / "rust" / "crates" / "smu-app" / "src" / "macos_permission_setup.rs"
         ).read_text(encoding="utf-8")
@@ -76,40 +76,42 @@ class RustMacosAppCompositionTests(unittest.TestCase):
             'const SMU_BUNDLE_IDENTIFIER: &str = "com.spencer0187.smu"',
             'const PERMISSION_REPAIR_MARKER: &str = "macos-permissions-may-need-repair"',
             '"Privacy_Accessibility"',
-            '"Privacy_ScreenCapture"',
             'Command::new("/usr/bin/tccutil")',
-            '["reset", service, SMU_BUNDLE_IDENTIFIER]',
+            '["reset", service, identifier]',
             'Command::new("/usr/bin/open")',
-            '.arg("-n")',
             "app_bundle_from_executable",
             "request_accessibility_permission()",
-            "request_screen_recording_permission()",
-            "restart_required: AtomicBool",
-            "pub fn require_restart_for_runtime(&self)",
+            'reset_tcc_service("Accessibility")',
+            "AccessibilityPromptGate",
+            "Duration::from_millis(500)",
+            "pub fn begin_accessibility_setup(&self)",
+            "native_prompt_is_once_per_launch_unless_explicitly_reset",
         ):
             self.assertIn(expected, service)
+        self.assertNotIn("request_screen_recording_permission", service)
+        self.assertNotIn('"Privacy_ScreenCapture"', service)
         for expected in (
             "pub fn request_accessibility_permission() -> bool",
             "pub fn request_screen_recording_permission() -> bool",
             "AXIsProcessTrustedWithOptions",
             "CGRequestScreenCaptureAccess",
+            "request_pixel_access_for_script",
+            "screen_recording_requested: Mutex<bool>",
         ):
             self.assertIn(expected, display)
         for expected in (
             'ui.button("Open Accessibility Settings")',
-            'ui.button("Request Screen Recording Permission")',
-            'ui.button("Reset macOS Permission Entries")',
-            'ui.button("Restart & Check Permissions")',
-            "status.permissions_required() || status.restart_required",
-            "macOS permissions are granted. Restart SMU to activate macro input.",
+            'ui.button("Reset Accessibility Entry")',
+            "status.permissions_required() || !state.platform_input_ready",
         ):
             self.assertIn(expected, shell)
+        self.assertNotIn('ui.button("Restart & Check Permissions")', shell)
+        self.assertNotIn('ui.button("Request Screen Recording Permission")', shell)
         for expected in (
             "ShellAction::RequestMacosAccessibilityPermission",
-            "ShellAction::RequestMacosScreenRecordingPermission",
             "ShellAction::ResetMacosPermissionEntries",
-            "ShellAction::RestartMacosAndCheckPermissions",
-            "self.permission_setup.restart_requested() || self.update_service.restart_requested()",
+            "platform.permission_setup.begin_accessibility_setup()",
+            "self.update_service.restart_requested()",
         ):
             self.assertIn(expected, main)
 
@@ -163,7 +165,7 @@ class RustMacosAppCompositionTests(unittest.TestCase):
             ROOT / "rust" / "crates" / "smu-app" / "src" / "main.rs"
         ).read_text(encoding="utf-8")
         for expected in (
-            "let input: Option<Arc<dyn smu_input::InputDevice>> = if platform.input_ready",
+            "let input: Option<Arc<dyn smu_input::InputDevice>> = Some(platform.input.clone())",
             "display: Some(display)",
             "process_discovery: Some(discovery)",
             "process_control: Some(control)",
@@ -179,7 +181,7 @@ class RustMacosAppCompositionTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("struct MacosBuiltinRuntimeServices", main)
-        self.assertIn("if !platform.input_ready", main)
+        self.assertIn("if !platform.input.is_initialized()", main)
         for controller in (
             "BunnyhopController",
             "HhjController",
@@ -203,7 +205,7 @@ class RustMacosAppCompositionTests(unittest.TestCase):
         )[0]
         self.assertNotIn("AntiAfkController", macos_block)
         self.assertNotIn("LagSwitchController", macos_block)
-        self.assertIn("macos_builtin_runtime: Option<&'a MacosBuiltinRuntimeServices>", main)
+        self.assertIn("macos_builtin_runtime: &'a mut Option<MacosBuiltinRuntimeServices>", main)
         self.assertIn("runtime.finish_shell(shell_state)", main)
         self.assertIn("macos_builtin_runtime.as_ref()", main)
         self.assertIn("runtime.shutdown()", main)

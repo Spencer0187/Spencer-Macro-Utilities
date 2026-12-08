@@ -274,11 +274,8 @@ class RustMacosStagingTest(unittest.TestCase):
         self.assertIn("if !state.status.auto_apply_supported", updater)
 
         for expected in (
-            "Apply V3.4.0 legacy ZIP casing",
             'Spencer-Macro-Utilities-V${version}-macOS-universal.zip',
-            'Spencer-Macro-Utilities-V${version}-macOS-universal.ZIP',
             "python3 scripts/generate_update_manifest.py",
-            "Verify V3.2 legacy updater asset visibility",
         ):
             self.assertIn(expected, draft_release)
 

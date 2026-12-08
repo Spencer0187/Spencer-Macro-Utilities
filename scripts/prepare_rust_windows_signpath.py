@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
 """Prepare the two SMU-owned PE binaries for Windows SignPath signing.
 
-The request intentionally excludes third-party SDL3 and WinDivert DLLs and the
-upstream-signed WinDivert driver, as required by the SignPath Foundation OSS
-certificate terms. The current Rust updater still requires a four-PE same-
-signer contract and MUST NOT auto-apply a bundle signed with this input until
-that runtime trust contract has been redesigned and reviewed.
-
-This is a signing-input candidate, not a published or auto-updatable release.
+The request excludes third-party SDL3 and WinDivert DLLs and the
+upstream-signed WinDivert driver. Automatic installation remains disabled
+until native update and rollback acceptance; this input is also suitable
+for production signing of the runtime shipped in the manual installer.
 """
 
 from __future__ import annotations

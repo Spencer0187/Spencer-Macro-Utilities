@@ -29,6 +29,20 @@ class WindowsSignPathInputTest(unittest.TestCase):
         for name in (*MODULE.RELEASE_SIGNER_FILES, "SDL3.dll", "SMCWinDivert.dll"):
             self.assertIn(f'"{name}"', source)
 
+    def test_installer_signpath_config_signs_only_completed_setup(self) -> None:
+        import xml.etree.ElementTree as ET
+        root = ET.parse(ROOT / "scripts/signpath/rust-windows-installer.xml").getroot()
+        ns = "{" + MODULE.NAMESPACE + "}"
+        self.assertEqual(root.tag, ns + "artifact-configuration")
+        self.assertEqual(len(root), 1)
+        self.assertEqual(root[0].tag, ns + "zip-file")
+        self.assertEqual(len(root[0]), 1)
+        member = root[0][0]
+        self.assertEqual(member.tag, ns + "pe-file")
+        self.assertEqual(member.attrib, {"path": "Spencer-Macro-Utilities-Setup.exe"})
+        self.assertEqual(len(member), 1)
+        self.assertEqual(member[0].tag, ns + "authenticode-sign")
+
     def test_prepares_two_owned_pe_files_only(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory) / "stage"

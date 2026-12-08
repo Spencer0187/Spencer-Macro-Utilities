@@ -528,60 +528,13 @@ class RustWindowsStagingTest(unittest.TestCase):
         for feature in ("Win32_Graphics_Gdi", "Win32_System_LibraryLoader"):
             self.assertIn(feature, windows_sys["features"])
 
-    def test_windows_v340_suspend_filename_bridge_matches_cpp_one_release_contract(self) -> None:
-        main = (ROOT / "rust" / "crates" / "smu-app" / "src" / "main.rs").read_text(
-            encoding="utf-8"
-        )
-        migration = (
-            ROOT / "rust" / "crates" / "smu-app" / "src" / "windows_legacy_filename.rs"
-        ).read_text(encoding="utf-8")
-        manifest = tomllib.loads(
-            (ROOT / "rust" / "crates" / "smu-app" / "Cargo.toml").read_text(encoding="utf-8")
-        )
-        windows_sys = manifest["target"]["cfg(target_os = \"windows\")"]["dependencies"][
-            "windows-sys"
-        ]
+    def test_rust_windows_drops_obsolete_legacy_filename_bridge(self) -> None:
+        app = ROOT / "rust/crates/smu-app/src"
+        self.assertFalse((app / "windows_legacy_filename.rs").exists())
+        self.assertNotIn("windows_legacy_filename", (app / "main.rs").read_text())
+        # C++ oracle source remains frozen for historical comparison.
+        self.assertTrue((ROOT / "app/main_windows.cpp").is_file())
 
-        self.assertEqual((ROOT / "version").read_text(encoding="utf-8"), "3.4.0\n")
-        for expected in (
-            'const VERSION_BYTES: &[u8] = include_bytes!("../../../../version")',
-            'const LEGACY_FILENAME: &str = "suspend.exe"',
-            'const V340_TARGET_FILENAME: &str = "Spencer-Macro-Utilities-V3.4.0-Windows.exe"',
-            "assert!(VERSION_BYTES[4] == b'0')",
-            "GetModuleFileNameW",
-            "FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE",
-            "GetFileSizeEx",
-            "ReadFile",
-            "CopyFileW",
-            "GetFileAttributesW",
-            "FILE_ATTRIBUTE_DIRECTORY",
-            "CREATE_NEW",
-            "FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY",
-            "FlushFileBuffers",
-            "GetSystemDirectoryW",
-            '".smu-v3.4.0-filename-migration-{process_id}-{tick_count}.cmd"',
-            'MIGRATION_SCRIPT.contains("%SMU_SYSTEM%\\\\timeout.exe")',
-            '"SMU_DELETE_ATTEMPTS% GEQ 300"',
-            'MIGRATION_SCRIPT.contains("%SMU_SYSTEM%\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe")',
-            "CreateProcessW",
-            "CREATE_NO_WINDOW",
-            "delete_file_best_effort(&script_path)",
-            "delete_file_best_effort(&target_path)",
-            "Nothing was overwritten.",
-        ):
-            self.assertIn(expected, migration)
-        migration_call = "windows_legacy_filename::schedule_v340_legacy_filename_migration()"
-        timing_call = "windows_timing::WindowsTimingGuard::configure()"
-        self.assertIn(migration_call, main)
-        self.assertLess(main.index(migration_call), main.index(timing_call))
-        self.assertIn("if windows_legacy_filename::schedule_v340_legacy_filename_migration()", main)
-        self.assertIn("return Ok(());", main[main.index(migration_call) : main.index(timing_call)])
-        for feature in (
-            "Win32_Security",
-            "Win32_Storage_FileSystem",
-            "Win32_System_IO",
-        ):
-            self.assertIn(feature, windows_sys["features"])
 
     def test_windows_process_timing_policy_matches_cpp_timer_and_power_throttling_contract(self) -> None:
         main = (ROOT / "rust" / "crates" / "smu-app" / "src" / "main.rs").read_text(
@@ -807,7 +760,7 @@ class RustWindowsStagingTest(unittest.TestCase):
         self.assertIn("launch_windows_update_helper", updater_service)
         self.assertIn("if !state.status.auto_apply_supported", updater_service)
 
-    def test_windows_cutover_requires_production_rust_bundle_signing(self) -> None:
+    def test_windows_production_signs_owned_runtime_and_installer(self) -> None:
         production = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
         rewrite = (ROOT / ".github/workflows/rust-rewrite.yml").read_text(encoding="utf-8")
         updater_service = (
@@ -832,13 +785,19 @@ class RustWindowsStagingTest(unittest.TestCase):
             )
         )
 
-        self.assertIn(
-            "cmake --build build/windows --config Release --target spencer_macro_utilities --parallel",
-            production,
-        )
-        self.assertIn("Sign executable with SignPath", production)
-        self.assertNotIn("scripts/stage_rust_windows_app.py", production)
-        self.assertNotIn("scripts/package_rust_windows_bundle.py", production)
+        self.assertNotIn("cmake --build build/windows", production)
+        self.assertIn("scripts/stage_rust_windows_app.py", production)
+        self.assertIn("scripts/package_rust_windows_bundle.py", production)
+        self.assertIn("scripts/windows/installer.iss", production)
+        self.assertIn("artifact-configuration-slug: rust-windows-bundle", production)
+        self.assertIn("artifact-configuration-slug: rust-windows-installer", production)
+        self.assertLess(production.index("Sign Rust runtime with SignPath"),
+                        production.index("Package runtime and build Windows installer"))
+        self.assertLess(production.index("Package runtime and build Windows installer"),
+                        production.index("Sign installer with SignPath"))
+        self.assertIn("Get-AuthenticodeSignature", production)
+        self.assertIn("Spencer-Macro-Utilities-Windows.smu", production)
+        self.assertNotIn("Spencer-Macro-Utilities-Windows.zip", production)
         self.assertIn("scripts/stage_rust_windows_app.py", rewrite)
         self.assertIn("scripts/package_rust_windows_bundle.py", rewrite)
         self.assertIn("rust-windows-release-contract-test-signed", rewrite)
@@ -1031,11 +990,11 @@ class RustWindowsStagingTest(unittest.TestCase):
         self.assertIn("windows-rust-app:", workflow)
         self.assertIn("runs-on: windows-latest", workflow)
         self.assertIn(
-            "cargo test --manifest-path rust/Cargo.toml -p smu-app -p smu-updater -p smu-windows-updater-helper",
+            "cargo test --manifest-path rust/Cargo.toml -p smu-app -p smu-process -p smu-input -p smu-updater -p smu-windows-updater-helper",
             workflow,
         )
         self.assertIn(
-            "cargo clippy --manifest-path rust/Cargo.toml -p smu-app -p smu-updater -p smu-windows-updater-helper --all-targets -- -D warnings",
+            "cargo clippy --manifest-path rust/Cargo.toml -p smu-app -p smu-process -p smu-input -p smu-updater -p smu-windows-updater-helper --all-targets -- -D warnings",
             workflow,
         )
         self.assertIn("scripts/stage_rust_windows_app.py", workflow)

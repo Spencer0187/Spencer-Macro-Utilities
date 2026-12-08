@@ -540,6 +540,11 @@ fn asset_name_has_extension(value: &str, extension: &str) -> bool {
 #[must_use]
 pub fn score_windows_asset_name(asset_name: &str) -> i32 {
     let name = lower_asset_name(asset_name);
+    // This is a ZIP-format runtime bundle using a distinct extension to keep
+    // pre-manifest Windows updaters on their manual-install path.
+    if name == "spencer-macro-utilities-windows.smu" {
+        return 300;
+    }
     if !asset_name_has_extension(&name, "zip") {
         return 0;
     }
@@ -954,6 +959,11 @@ mod tests {
                 > legacy_windows
         );
         assert!(score_windows_asset_name("Spencer-Macro-Utilities-Windows.zip") > legacy_windows);
+        assert!(score_windows_asset_name("Spencer-Macro-Utilities-Windows.smu") > legacy_windows);
+        assert_eq!(score_windows_asset_name("Spencer-Macro-Utilities-V3.4.0-Windows-Setup.exe"), 0);
+        assert_eq!(score_windows_asset_name("other.smu"), 0);
+        assert_eq!(score_macos_asset_name("Spencer-Macro-Utilities-Windows.smu"), 0);
+        assert_eq!(score_linux_asset_name("Spencer-Macro-Utilities-Windows.smu", LinuxArchitecture::X86_64), 0);
         assert_eq!(
             score_windows_asset_name("Spencer-Macro-Utilities-V3.3.0-macOS-universal.zip"),
             0

@@ -60,22 +60,6 @@ jobs:
           merge-multiple: true
           skip-decompress: true
 
-      - name: Apply V3.4.0 legacy ZIP casing
-        if: needs.build-packages.outputs.app_version == '3.4.0'
-        shell: bash
-        run: |
-          version="${{ needs.build-packages.outputs.app_version }}"
-          # Stock V3.2 accepts only the exact case-sensitive suffix ".zip" and
-          # blindly chooses the first matching release asset. GitHub release
-          # JSON does not preserve upload order, so for this one migration
-          # release make the non-Windows updater archives invisible to V3.2.
-          mv \
-            "release-files/Spencer-Macro-Utilities-V${version}-Linux-x86_64.zip" \
-            "release-files/Spencer-Macro-Utilities-V${version}-Linux-x86_64.ZIP"
-          mv \
-            "release-files/Spencer-Macro-Utilities-V${version}-macOS-universal.zip" \
-            "release-files/Spencer-Macro-Utilities-V${version}-macOS-universal.ZIP"
-
       - name: Generate authoritative updater manifest
         shell: bash
         run: |
@@ -88,16 +72,11 @@ jobs:
         shell: bash
         run: |
           version="${{ needs.build-packages.outputs.app_version }}"
-          if [[ "$version" == "3.4.0" ]]; then
-            linux_archive="Spencer-Macro-Utilities-V${version}-Linux-x86_64.ZIP"
-            macos_archive="Spencer-Macro-Utilities-V${version}-macOS-universal.ZIP"
-          else
-            linux_archive="Spencer-Macro-Utilities-V${version}-Linux-x86_64.zip"
-            macos_archive="Spencer-Macro-Utilities-V${version}-macOS-universal.zip"
-          fi
+          linux_archive="Spencer-Macro-Utilities-V${version}-Linux-x86_64.zip"
+          macos_archive="Spencer-Macro-Utilities-V${version}-macOS-universal.zip"
           expected=(
-            "Spencer-Macro-Utilities-Windows.zip"
-            "Spencer-Macro-Utilities-V${version}-Windows.exe"
+            "Spencer-Macro-Utilities-Windows.smu"
+            "Spencer-Macro-Utilities-V${version}-Windows-Setup.exe"
             "$linux_archive"
             "$macos_archive"
             "Spencer-Macro-Utilities-V${version}-macOS-universal.dmg"
@@ -154,43 +133,5 @@ jobs:
           name: Spencer Macro Utilities V${{ needs.build-packages.outputs.app_version }}
           body: ${{ steps.release-body.outputs.body }}
           draft: true
-          # The release asset set was verified exactly above. For V3.4.0 the
-          # Linux/macOS updater archives have uppercase .ZIP suffixes, making
-          # the Windows package the only exact lowercase .zip that stock V3.2
-          # can see. We therefore do not rely on GitHub preserving upload order.
           files: release-files/*
           fail_on_unmatched_files: true
-
-      - name: Verify V3.2 legacy updater asset visibility
-        if: needs.build-packages.outputs.app_version == '3.4.0'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version="${{ needs.build-packages.outputs.app_version }}"
-          release_id="${{ steps.create-release.outputs.id }}"
-          expected="Spencer-Macro-Utilities-Windows.zip"
-          mapfile -t v32_zip_assets < <(
-            gh api \
-              "repos/${GITHUB_REPOSITORY}/releases/${release_id}" \
-              --jq '.assets[].name | select(endswith(".zip"))'
-          )
-          if (( ${#v32_zip_assets[@]} != 1 )) || [[ "${v32_zip_assets[0]:-}" != "$expected" ]]; then
-            printf 'V3.2 compatibility failed: exact lowercase .zip assets were: %s\n' \
-              "${v32_zip_assets[*]:-(none)}" >&2
-            exit 1
-          fi
-
-          mapfile -t release_assets < <(
-            gh api \
-              "repos/${GITHUB_REPOSITORY}/releases/${release_id}" \
-              --jq '.assets[].name'
-          )
-          for expected_asset in \
-            "Spencer-Macro-Utilities-V${version}-Linux-x86_64.ZIP" \
-            "Spencer-Macro-Utilities-V${version}-macOS-universal.ZIP"; do
-            if ! printf '%s\n' "${release_assets[@]}" | grep -Fxq "$expected_asset"; then
-              echo "V3.2 compatibility failed: missing release asset $expected_asset" >&2
-              exit 1
-            fi
-          done

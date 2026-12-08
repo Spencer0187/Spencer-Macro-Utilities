@@ -214,7 +214,7 @@ def main() -> int:
         args.profile,
         args.cargo,
     )
-    print(f"Staged experimental Rust Windows app: {staged[0]}")
+    print(f"Staged Rust Windows app: {staged[0]}")
     print(f"Staged Rust update helper: {staged[1]}")
     print(f"Staged Cargo SDL3: {staged[2]}")
     print(f"Staged WinDivert DLL: {staged[3]}")

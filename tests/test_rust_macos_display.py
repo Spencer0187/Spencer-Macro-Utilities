@@ -57,7 +57,7 @@ class RustMacosDisplayTests(unittest.TestCase):
             "CGImageAlphaInfo::PremultipliedLast",
             "CGImageByteOrderInfo::Order32Big",
             "CGContext::draw_image",
-            "macOS Screen Recording permission is required before SMU can read screen pixels.",
+            "Screen Recording is required for this script.",
         ):
             self.assertIn(expected, source)
 
@@ -84,7 +84,7 @@ class RustMacosDisplayTests(unittest.TestCase):
         permission_setup = (
             ROOT / "rust" / "crates" / "smu-app" / "src" / "macos_permission_setup.rs"
         ).read_text(encoding="utf-8")
-        self.assertIn("screen_recording_trusted()", permission_setup)
+        self.assertNotIn("screen_recording_trusted()", permission_setup)
         self.assertIn("display: Arc<MacosDisplayCapture>", main)
         self.assertIn("let display: Arc<dyn smu_display::DisplayCapture> = platform.display.clone()", main)
 
