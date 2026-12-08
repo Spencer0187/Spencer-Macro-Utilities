@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Sign the complete installer after both SMU runtime executables are signed. -->
+<!-- Sign the SMU-owned launcher after both SMU runtime executables are signed. -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <zip-file>
-    <pe-file path="Spencer-Macro-Utilities-Setup.exe"><authenticode-sign/></pe-file>
+    <pe-file path="SMU-Launcher.exe"><authenticode-sign/></pe-file>
   </zip-file>
 </artifact-configuration>

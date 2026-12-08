@@ -1446,6 +1446,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "smu-windows-launcher"
+version = "0.0.0"
+dependencies = [
+ "sha2",
+ "smu-updater",
+ "windows-sys",
+ "winres",
+]
+
+[[package]]
 name = "smu-windows-updater-helper"
 version = "0.0.0"
 dependencies = [

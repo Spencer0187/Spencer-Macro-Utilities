@@ -39,7 +39,7 @@ class WindowsSignPathInputTest(unittest.TestCase):
         self.assertEqual(len(root[0]), 1)
         member = root[0][0]
         self.assertEqual(member.tag, ns + "pe-file")
-        self.assertEqual(member.attrib, {"path": "Spencer-Macro-Utilities-Setup.exe"})
+        self.assertEqual(member.attrib, {"path": "SMU-Launcher.exe"})
         self.assertEqual(len(member), 1)
         self.assertEqual(member[0].tag, ns + "authenticode-sign")
 

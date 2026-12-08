@@ -1237,6 +1237,40 @@ smoke test is wired into the production CI job. All 703 Linux workspace
 tests and 115 Python contract tests passed; strict app/updater Clippy
 passed. Production signing and the new CI installer job have not run.
 
+## December 7 native self-installing Windows launcher
+
+The Inno Setup candidate above was superseded by `smu-windows-launcher`, a
+native Rust binary with the compressed runtime embedded at build time. The
+public asset returns to `Spencer-Macro-Utilities-V<version>-Windows.exe`; the
+`.smu` update bundle continues to prevent V3.3.x's legacy ZIP updater from
+selecting an incompatible package. The SMU-owned launcher is signed separately
+after both runtime executables are signed, so no external installer engine or
+third-party dependency is re-signed.
+
+The launcher installs without a wizard, creates a native ShellLink and HKCU
+Installed Apps registration, checks PE versions and payload digests, repairs
+a damaged same-version installation, refuses downgrades, and keeps a rollback
+tree across interrupted directory activation. The installed launcher copy
+supports uninstallation without removing canonical profiles. A lifetime
+sharing lock prevents manual replacement while a managed SMU instance runs;
+the launcher never forcibly terminates an active macro process.
+
+The native Windows 11 isolated lifecycle test passed installation, same-version
+relaunch without rewriting, upgrade using an older version-resource fixture,
+damaged-file repair, downgrade refusal, sharing-lock enforcement, interrupted
+activation recovery, refusal to modify an unowned directory, native shell
+registration, and profile preservation. The final run measured 109.3 ms for
+fresh extraction/activation and 63.2 ms for the same-version check. These
+measurements exclude Authenticode validation and GUI startup. Six native
+tests passed; MinGW strict Clippy passed. The complete unsigned launcher CLI
+also passed installation, no-op relaunch, repair and detached uninstall in
+isolated Wine and on the native Windows VM. The native CLI test confirmed
+every installed runtime file and the retained launcher matched their inputs,
+the Start Menu and Installed Apps entries existed and were removed, and
+existing profile bytes remained unchanged. The graphical app was not
+launched during the CLI test. Real SignPath configuration approval and the signed release
+pipeline remain outstanding; the launcher does not enable automatic updates.
+
 ## Historical release cutover checklist (superseded by the entries above)
 
 Application-code parity is complete enough that the remaining work is release promotion rather than another

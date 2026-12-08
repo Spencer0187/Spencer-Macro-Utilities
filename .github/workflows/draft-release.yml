@@ -76,7 +76,7 @@ jobs:
           macos_archive="Spencer-Macro-Utilities-V${version}-macOS-universal.zip"
           expected=(
             "Spencer-Macro-Utilities-Windows.smu"
-            "Spencer-Macro-Utilities-V${version}-Windows-Setup.exe"
+            "Spencer-Macro-Utilities-V${version}-Windows.exe"
             "$linux_archive"
             "$macos_archive"
             "Spencer-Macro-Utilities-V${version}-macOS-universal.dmg"

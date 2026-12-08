@@ -154,6 +154,8 @@ mod warning_toast;
 mod windows_drop_filter;
 #[cfg(target_os = "windows")]
 mod windows_elevation;
+#[cfg(target_os = "windows")]
+mod windows_install_guard;
 #[cfg(any(target_os = "windows", test))]
 mod windows_lag_overlay;
 #[cfg(any(target_os = "windows", test))]
@@ -3731,6 +3733,8 @@ fn shutdown_portable_services(
 
 #[allow(clippy::too_many_lines)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "windows")]
+    let _installation_guard = windows_install_guard::acquire()?;
     #[cfg(target_os = "windows")]
     let _windows_timing = windows_timing::WindowsTimingGuard::configure();
     let parity_case = std::env::var("SMU_UI_PARITY_CASE").ok();

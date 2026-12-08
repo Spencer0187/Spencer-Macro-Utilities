@@ -788,7 +788,9 @@ class RustWindowsStagingTest(unittest.TestCase):
         self.assertNotIn("cmake --build build/windows", production)
         self.assertIn("scripts/stage_rust_windows_app.py", production)
         self.assertIn("scripts/package_rust_windows_bundle.py", production)
-        self.assertIn("scripts/windows/installer.iss", production)
+        self.assertIn("-p smu-windows-launcher --release --locked", production)
+        self.assertIn("SMU_LAUNCHER_PAYLOAD", production)
+        self.assertNotIn("ISCC.exe", production)
         self.assertIn("artifact-configuration-slug: rust-windows-bundle", production)
         self.assertIn("artifact-configuration-slug: rust-windows-installer", production)
         self.assertLess(production.index("Sign Rust runtime with SignPath"),

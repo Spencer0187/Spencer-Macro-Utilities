@@ -15,6 +15,7 @@ members = [
     "crates/smu-scripting",
     "crates/smu-updater",
     "crates/smu-windows-updater-helper",
+    "crates/smu-windows-launcher",
 ]
 default-members = [
     "crates/smu-compat",

@@ -23,7 +23,7 @@ Configure two SignPath artifact configurations in the existing SMU project:
 The existing signing credentials/policy are reused. Configure and approve both
 artifact definitions and their PE metadata restrictions in SignPath before the
 first signed build. The first request signs the two SMU runtime EXEs. The
-second signs the complete Inno Setup installer embedding that signed runtime.
+second signs the SMU-owned Rust launcher embedding that signed runtime.
 No upstream DLL or driver is submitted for re-signing. All three SMU-owned
 EXEs must have valid Authenticode signatures under the same signer.
 
@@ -113,12 +113,30 @@ finds no compatible Windows asset and displays **Open download page** in its
 existing update notification. No bootstrap executable or one-time filename
 migration is needed. V3.2.x and older are no longer supported for migration.
 
-The installer uses per-user installation mode and defaults to
-`%LOCALAPPDATA%\Programs\Spencer Macro Utilities`. Profiles continue to live
-in `%LOCALAPPDATA%\Spencer Macro Utilities`. The installer neither replaces
-nor removes that configuration directory. Its only launch target is the
-installed `Spencer-Macro-Utilities.exe`; users should close their old SMU
-instance before installing and remove obsolete copies manually if desired.
+The signed versioned EXE is a native Rust self-installing launcher. It has no
+wizard, progress dialog or external installer framework. It installs per user
+under `%LOCALAPPDATA%\Programs\Spencer Macro Utilities`, registers a Start
+Menu shortcut and Installed Apps entry, then opens the installed executable.
+A matching version is relaunched without replacing files; a damaged runtime
+is repaired from the embedded archive. A newer installed version prompts
+before opening its launcher and is never silently downgraded. The installed
+launcher copy also serves as the uninstaller. Active managed application
+processes hold a shared lifetime lock; the user must close them before a
+replacement or uninstall can proceed. The launcher does not force-kill an app
+that might still own suspended processes or active network rules.
+
+Profiles continue to live in `%LOCALAPPDATA%\Spencer Macro Utilities`.
+Installation and uninstallation never replace or remove that configuration
+directory. Users migrating from V3.3.x should close the old portable instance
+first and may remove obsolete downloaded copies manually.
+
+The release workflow builds the launcher with `SMU_LAUNCHER_PAYLOAD` pointing
+at the exact signed update bundle, and sets `SMU_LAUNCHER_RELEASE=1` for
+production. The second SignPath request signs `SMU-Launcher.exe`; the release
+artifact is renamed to the ordinary versioned Windows filename only after
+signature verification. The launcher checks its own Authenticode signature
+and the signer continuity of the embedded app and helper on production
+installs. No Velopack or Inno code is included.
 
 ## Modern updater contract
 
@@ -138,7 +156,7 @@ Contributors may attach additional release assets after publication without chan
 
 The draft release contains six official files:
 - `Spencer-Macro-Utilities-Windows.smu` — signed runtime executables, unchanged upstream libraries, driver aliases, assets, and notices in a ZIP-format update bundle.
-- `Spencer-Macro-Utilities-V<version>-Windows-Setup.exe` — signed, self-contained per-user installer.
+- `Spencer-Macro-Utilities-V<version>-Windows.exe` — signed, self-contained, version-aware per-user installer/launcher.
 - `Spencer-Macro-Utilities-V<version>-Linux-x86_64.zip` — AppImage, Debian package, RPM, portable tarball, setup guide, notices, and checksums.
 - `Spencer-Macro-Utilities-V<version>-macOS-universal.zip` — macOS update ZIP.
 - `Spencer-Macro-Utilities-V<version>-macOS-universal.dmg` — human-facing installer image.
@@ -152,7 +170,7 @@ Verify all of the following:
 
 - The exact expected asset set is present and non-empty.
 - `update-manifest.json` parses, names the expected Windows/Linux/macOS updater assets, and its byte sizes/SHA-256 values match the uploaded files.
-- Windows reports valid SignPath Authenticode signatures for Setup, the installed SMU app and the update helper, with signer continuity.
+- Windows reports valid SignPath Authenticode signatures for the launcher, the installed SMU app and the update helper, with signer continuity.
 - The installed runtime matches the update bundle, and upstream libraries and drivers retain their original bytes.
 - A stock V3.3.x client offers **Open download page**, and installation preserves existing profiles.
 - Run a native Windows install/upgrade/uninstall smoke test. Do not enable automatic replacement merely because manual installation works.

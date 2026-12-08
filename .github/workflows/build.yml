@@ -336,18 +336,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Runtime packaging failed.' }
           python -m zipfile -e release-files/Spencer-Macro-Utilities-Windows.smu build/windows-installer-payload
           if ($LASTEXITCODE -ne 0) { throw 'Runtime extraction failed.' }
-          $payload = (Resolve-Path 'build/windows-installer-payload/Spencer-Macro-Utilities').Path
+          $env:SMU_LAUNCHER_PAYLOAD = (Resolve-Path 'release-files/Spencer-Macro-Utilities-Windows.smu').Path
+          if ('${{ inputs.release_mode }}' -eq 'true') {
+            $env:SMU_LAUNCHER_RELEASE = '1'
+          }
+          cargo build --manifest-path rust/Cargo.toml -p smu-windows-launcher --release --locked --target x86_64-pc-windows-msvc --target-dir build/rust-windows-target
+          if ($LASTEXITCODE -ne 0) { throw 'Rust launcher compilation failed.' }
           $output = (New-Item -ItemType Directory -Force build/windows-installer-unsigned).FullName
-          $icon = (Resolve-Path 'resources/windows/smu.ico').Path
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
-          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
-            throw 'Inno Setup 6 compiler is not available on the runner.'
-          }
-          & $iscc "/DAppVersion=$version" "/DPayloadDir=$payload" "/DOutputDir=$output" "/DIconPath=$icon" scripts/windows/installer.iss
-          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
-          if (-not (Test-Path -LiteralPath "$output/Spencer-Macro-Utilities-Setup.exe")) {
-            throw 'Installer was not produced.'
-          }
+          Copy-Item -LiteralPath 'build/rust-windows-target/x86_64-pc-windows-msvc/release/smu-windows-launcher.exe' -Destination "$output/SMU-Launcher.exe"
 
       - name: Upload unsigned installer for SignPath
         if: inputs.release_mode
@@ -355,7 +351,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: signpath-installer-${{ github.run_id }}-${{ github.run_attempt }}
-          path: build/windows-installer-unsigned/Spencer-Macro-Utilities-Setup.exe
+          path: build/windows-installer-unsigned/SMU-Launcher.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -377,7 +373,7 @@ jobs:
         shell: pwsh
         run: |
           $version = '${{ needs.prepare.outputs.app_version }}'
-          $name = 'Spencer-Macro-Utilities-Setup.exe'
+          $name = 'SMU-Launcher.exe'
           if ('${{ inputs.release_mode }}' -eq 'true') {
             $matches = @(Get-ChildItem -LiteralPath signed-installer -Filter $name -File -Recurse)
             if ($matches.Count -ne 1) { throw 'Expected exactly one signed installer.' }
@@ -393,18 +389,18 @@ jobs:
           }
           $info = $installer.VersionInfo
           if ($info.ProductName -ne 'Spencer Macro Utilities' -or
-              $info.FileDescription -ne 'Spencer Macro Utilities Setup' -or
+              $info.FileDescription -ne 'Spencer Macro Utilities' -or
               $info.ProductVersion -ne $version) {
             throw 'Unexpected installer PE metadata.'
           }
-          Copy-Item -LiteralPath $installer.FullName -Destination "release-files/Spencer-Macro-Utilities-V$version-Windows-Setup.exe"
+          Copy-Item -LiteralPath $installer.FullName -Destination "release-files/Spencer-Macro-Utilities-V$version-Windows.exe"
 
       - name: Exercise final installer on the native Windows runner
         shell: pwsh
         run: |
           $version = '${{ needs.prepare.outputs.app_version }}'
           & ./scripts/windows/verify_installer.ps1 `
-            -Installer "release-files/Spencer-Macro-Utilities-V$version-Windows-Setup.exe" `
+            -Installer "release-files/Spencer-Macro-Utilities-V$version-Windows.exe" `
             -PayloadDir 'build/windows-installer-payload/Spencer-Macro-Utilities'
 
       - name: Upload Windows update bundle
@@ -418,8 +414,8 @@ jobs:
       - name: Upload Windows installer
         uses: actions/upload-artifact@v7
         with:
-          name: Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Windows-Setup.exe
-          path: release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Windows-Setup.exe
+          name: Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Windows.exe
+          path: release-files/Spencer-Macro-Utilities-V${{ needs.prepare.outputs.app_version }}-Windows.exe
           archive: false
           if-no-files-found: error
 
