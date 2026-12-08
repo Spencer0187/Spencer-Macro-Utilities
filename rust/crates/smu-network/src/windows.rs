@@ -406,12 +406,13 @@ impl WinDivertApi {
         let handle = unsafe {
             (self.open)(c"false".as_ptr().cast(), WINDIVERT_LAYER_NETWORK, 0, WINDIVERT_FLAG_SNIFF)
         };
-        let Some(handle) = OwnedWinDivertHandle::new(self, handle) else {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            // Read the error before any handle cleanup or other Windows API call.
             // SAFETY: GetLastError has no preconditions and WinDivertOpen sets it on failure.
             let win32_error = unsafe { GetLastError() };
             return Err(WinDivertLoadError::ProbeOpen { win32_error });
-        };
-        drop(handle);
+        }
+        drop(OwnedWinDivertHandle::new(self, handle));
         Ok(())
     }
 
@@ -529,7 +530,7 @@ impl std::fmt::Debug for OwnedWinDivertHandle<'_> {
 
 impl<'a> OwnedWinDivertHandle<'a> {
     fn new(api: &'a WinDivertApi, raw: HANDLE) -> Option<Self> {
-        (!raw.is_null() && raw != INVALID_HANDLE_VALUE).then_some(Self { api, raw })
+        (!raw.is_null() && raw != INVALID_HANDLE_VALUE).then(|| Self { api, raw })
     }
 
     #[must_use]
@@ -567,7 +568,7 @@ impl std::fmt::Debug for SharedWinDivertHandle {
 
 impl SharedWinDivertHandle {
     fn new(api: Arc<WinDivertApi>, raw: HANDLE) -> Option<Self> {
-        (!raw.is_null() && raw != INVALID_HANDLE_VALUE).then_some(Self { api, raw: raw as usize })
+        (!raw.is_null() && raw != INVALID_HANDLE_VALUE).then(|| Self { api, raw: raw as usize })
     }
 
     #[must_use]
@@ -1320,6 +1321,108 @@ unsafe fn resolve_close(module: HMODULE) -> Result<CloseFn, WinDivertLoadError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::atomic::AtomicUsize;
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_HANDLE, SetLastError};
+
+    static INVALID_CLEANUP_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn failing_open(_: *const u8, _: i32, _: i16, _: u64) -> HANDLE {
+        unsafe { SetLastError(ERROR_ACCESS_DENIED) };
+        INVALID_HANDLE_VALUE
+    }
+
+    unsafe extern "system" fn unexpected_recv(
+        _: HANDLE,
+        _: *mut c_void,
+        _: u32,
+        _: *mut u32,
+        _: *mut WinDivertAddress,
+    ) -> i32 {
+        0
+    }
+
+    unsafe extern "system" fn unexpected_send(
+        _: HANDLE,
+        _: *const c_void,
+        _: u32,
+        _: *mut u32,
+        _: *const WinDivertAddress,
+    ) -> i32 {
+        0
+    }
+
+    unsafe extern "system" fn unexpected_parse(
+        _: *const c_void,
+        _: u32,
+        _: *mut *mut c_void,
+        _: *mut *mut c_void,
+        _: *mut u8,
+        _: *mut *mut c_void,
+        _: *mut *mut c_void,
+        _: *mut *mut c_void,
+        _: *mut *mut c_void,
+        _: *mut *mut c_void,
+        _: *mut u32,
+        _: *mut *mut c_void,
+        _: *mut u32,
+    ) -> i32 {
+        0
+    }
+
+    unsafe extern "system" fn invalid_shutdown(_: HANDLE, _: i32) -> i32 {
+        INVALID_CLEANUP_CALLS.fetch_add(1, Ordering::Relaxed);
+        unsafe { SetLastError(ERROR_INVALID_HANDLE) };
+        0
+    }
+
+    unsafe extern "system" fn invalid_close(_: HANDLE) -> i32 {
+        INVALID_CLEANUP_CALLS.fetch_add(1, Ordering::Relaxed);
+        unsafe { SetLastError(ERROR_INVALID_HANDLE) };
+        0
+    }
+
+    #[test]
+    fn failed_open_preserves_original_error_without_invalid_handle_cleanup() {
+        // A real owned module reference makes the test API's Drop valid. All of
+        // its function pointers are test doubles; it never opens a driver.
+        let library: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
+        let module = unsafe { LoadLibraryW(library.as_ptr()) };
+        assert!(!module.is_null());
+        let api = Arc::new(WinDivertApi {
+            module: module as usize,
+            open: failing_open,
+            recv: unexpected_recv,
+            send: unexpected_send,
+            parse_packet: unexpected_parse,
+            shutdown: invalid_shutdown,
+            close: invalid_close,
+        });
+        INVALID_CLEANUP_CALLS.store(0, Ordering::Relaxed);
+        let result = api.probe();
+        assert!(matches!(
+            &result,
+            Err(WinDivertLoadError::ProbeOpen { win32_error: ERROR_ACCESS_DENIED })
+        ));
+        assert!(result.is_err_and(|error| error.requires_administrator()));
+        assert!(api.open_filter("false").is_none());
+        let owned_error = unsafe { GetLastError() };
+        assert_eq!(owned_error, ERROR_ACCESS_DENIED);
+        assert!(api.open_filter_shared("false").is_none());
+        let shared_error = unsafe { GetLastError() };
+        assert_eq!(shared_error, ERROR_ACCESS_DENIED);
+
+        for raw in [std::ptr::null_mut(), INVALID_HANDLE_VALUE] {
+            unsafe { SetLastError(ERROR_ACCESS_DENIED) };
+            assert!(OwnedWinDivertHandle::new(&api, raw).is_none());
+            let owned_error = unsafe { GetLastError() };
+            assert_eq!(owned_error, ERROR_ACCESS_DENIED);
+            assert!(SharedWinDivertHandle::new(Arc::clone(&api), raw).is_none());
+            let shared_error = unsafe { GetLastError() };
+            assert_eq!(shared_error, ERROR_ACCESS_DENIED);
+        }
+        assert_eq!(INVALID_CLEANUP_CALLS.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn windivert_address_layout_matches_bundled_header() {
