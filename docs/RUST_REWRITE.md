@@ -1271,6 +1271,28 @@ existing profile bytes remained unchanged. The graphical app was not
 launched during the CLI test. Real SignPath configuration approval and the signed release
 pipeline remain outstanding; the launcher does not enable automatic updates.
 
+## December 7 final Windows release-candidate acceptance
+
+The complete candidate at `cd9002d` was built on the native Windows VM
+with MSVC (the VM's default Rust 1.99). Its unsigned, optimized launcher
+was 5,864,960 bytes. The production installation smoke script passed
+installation, exact runtime-byte verification, same-version relaunch,
+repair, shell registration, detached uninstall, and profile preservation.
+The actual launcher also started the installed app in the interactive
+desktop. The VM lacks GPU OpenGL support; the unmodified app reported
+`OpenGlRendererInitFailed`. With the VM's existing diagnostic software
+OpenGL libraries (not shipped), the app rendered its default V3.4.0 screen
+and exited successfully. The temporary installation and scheduled task
+were removed. Real GPU Windows beta acceptance remains required.
+
+488 native tests passed, with one operator-driven HID test ignored.
+The subsequently corrected test-only Clippy diagnostics pass on the
+production-pinned Rust 1.98 MSVC toolchain. All 116 Python contract tests
+pass. The actual tagged V3.3.0 and V3.3.1 C++ updater implementations were
+compiled against a fixture containing the exact six intended release
+asset names; both selected the manual-update branch. The fixture did
+not alter GitHub's published latest release.
+
 ## Historical release cutover checklist (superseded by the entries above)
 
 Application-code parity is complete enough that the remaining work is release promotion rather than another

@@ -18,7 +18,7 @@ unsafe extern "system" {
 
 fn delivered(key: KeyCode) -> bool {
     // SAFETY: GetAsyncKeyState reads the active desktop's asynchronous key state.
-    unsafe { GetAsyncKeyState(key.raw() as i32).cast_unsigned() & 0x8000 != 0 }
+    unsafe { GetAsyncKeyState(i32::try_from(key.raw()).expect("valid virtual key")).cast_unsigned() & 0x8000 != 0 }
 }
 
 fn phase(name: &str) {
@@ -37,6 +37,7 @@ fn wait_until(what: &str, timeout: Duration, condition: impl Fn() -> bool) {
 
 #[test]
 #[ignore = "requires interactive Windows desktop and an operator supplying HID input"]
+#[allow(clippy::too_many_lines)]
 fn native_hid_capture_repeat_and_cleanup() {
     let input = Arc::new(WindowsKeyState::new());
     let e = KeyCode::new(0x45);

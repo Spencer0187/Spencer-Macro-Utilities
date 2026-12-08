@@ -664,6 +664,7 @@ mod tests {
                 return Err(smu_input::InputError::new("capture already owned"));
             }
             captures.insert(key, owner);
+            drop(captures);
             Ok(())
         }
 

@@ -609,6 +609,6 @@ mod suspension_tests {
         a.child.kill().expect("terminate suspended test child");
         a.child.wait().expect("reap test child");
         assert!(backend.resume(a.child.id()));
-        assert!(backend.resume_all_tracked().is_empty());
+        assert_eq!(backend.resume_all_tracked(), [] as [u32; 0]);
     }
 }

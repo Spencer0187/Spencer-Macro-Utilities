@@ -1090,6 +1090,7 @@ mod tests {
                 return Err(smu_input::InputError::retryable("release key"));
             }
             captures.insert(key, owner);
+            drop(captures);
             Ok(())
         }
 
