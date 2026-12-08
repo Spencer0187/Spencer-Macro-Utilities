@@ -418,7 +418,10 @@ impl LuaScriptInstance {
             self.diagnostics.last_error = error.to_string();
             ScriptLoadError::Io(error)
         })?;
-        self.load_source(&bytes, &path.to_string_lossy()).map_err(ScriptLoadError::Lua)
+        // An @-prefixed chunk name identifies a file in Lua tracebacks, like
+        // luaL_loadfilex did in the C++ version. Keep filesystem paths separate.
+        let chunk_name = format!("@{}", smu_core::display_path(path));
+        self.load_source(&bytes, &chunk_name).map_err(ScriptLoadError::Lua)
     }
 
     /// Execute `onExecute` on the caller's current thread and always perform the C++ end-of-run
@@ -1193,6 +1196,24 @@ mod tests {
         assert!(error.message.contains("primary"));
         assert!(instance.diagnostics().last_error.contains("primary"));
         assert!(instance.diagnostics().last_cleanup_warning.contains("cleanup"));
+    }
+
+    #[test]
+    fn loaded_file_traceback_uses_display_filename_and_line_number() {
+        let dir = std::env::temp_dir().join(format!("smu-traceback-{}", std::process::id()));
+        fs::create_dir(&dir).expect("fixture directory");
+        let path = dir.join("traceback.smus");
+        fs::write(&path, b"function onExecute()\n  error('fixture error')\nend\n")
+            .expect("write script");
+        let canonical = fs::canonicalize(&path).expect("canonical path");
+        let (mut instance, _, _, _) = instance_with_services();
+        instance.load_file(&canonical).expect("load script");
+        let message = instance.execute().expect_err("expected fixture failure").message;
+        assert!(message.contains("traceback.smus:2"), "{message}");
+        assert!(!message.contains("[string "), "{message}");
+        #[cfg(target_os = "windows")]
+        assert!(!message.contains(r"\\?"), "{message}");
+        fs::remove_dir_all(dir).expect("remove fixture");
     }
 
     #[test]

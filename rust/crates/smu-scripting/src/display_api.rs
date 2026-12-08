@@ -1155,6 +1155,22 @@ mod tests {
     }
 
     #[test]
+    fn move_degrees_coerces_numeric_strings_and_rejects_nonnumeric_values() {
+        let (vm, context, input, display) = vm_with_display();
+        let settings = FakeSettings::with_calibration(false, "0.5");
+        install_move_degrees_api(&vm, context, Some(input.clone()), Some(display), Some(&settings))
+            .expect("moveDegrees should install");
+        vm.execute_source("moveDegrees(' 10.0 ', '0x5')", "degrees-coercion.lua")
+            .expect("C++ numeric string coercion");
+        assert_eq!(input.events(), [PointerEvent::Relative(40, -20)]);
+        for source in ["moveDegrees(nil, 0)", "moveDegrees(false, 0)", "moveDegrees('abc', 0)"] {
+            let err = vm.execute_source(source, "bad-degrees.lua").expect_err("invalid dx");
+            assert!(err.message.contains("dx must be a number"), "{}", err.message);
+        }
+        assert_eq!(input.events(), [PointerEvent::Relative(40, -20)]);
+    }
+
+    #[test]
     fn move_degrees_camfix_changes_pixels_per_degree() {
         let calibration =
             cache_move_degrees_calibration(Some(&FakeSettings::with_calibration(true, "0.5")));

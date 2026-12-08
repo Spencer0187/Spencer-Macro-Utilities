@@ -483,7 +483,7 @@ fn render_script_details(ui: &Ui, script: &ScriptRecordSnapshot, theme: &ThemeDe
     if !script.metadata.version.is_empty() {
         ui.text_wrapped(format!("Version: {}", script.metadata.version));
     }
-    ui.text_wrapped(format!("File: {}", sanitize_path(&script.path)));
+    ui.text_wrapped(format!("File: {}", smu_core::display_path(&script.path)));
 }
 
 fn render_custom_controls(
@@ -982,7 +982,10 @@ pub fn render_file_dialog_fallback(ui: &Ui, state: &mut ScriptUiState) {
         None
     };
     ui.same_line();
-    ui.text_wrapped(format!("Folder: {}", sanitize_path(&state.file_dialog_fallback.directory)));
+    ui.text_wrapped(format!(
+        "Folder: {}",
+        smu_core::display_path(&state.file_dialog_fallback.directory)
+    ));
 
     let (entry_destination, activated_file) = render_fallback_entry_list(ui, state);
     let navigate_to = entry_destination.or(up_destination);
@@ -1094,7 +1097,7 @@ pub fn render_trust_modal(
     );
     ui.spacing();
     if let Some(path) = state.pending_import.as_deref() {
-        ui.text_wrapped(format!("File: {}", sanitize_path(path)));
+        ui.text_wrapped(format!("File: {}", smu_core::display_path(path)));
     }
     crate::parity::separator(ui);
     if ui.button_with_size("Import", [90.0, 0.0])
@@ -1135,56 +1138,6 @@ fn script_label(script: &ScriptRecordSnapshot) -> String {
         .path
         .file_stem()
         .map_or_else(|| "Imported Script".to_owned(), |stem| stem.to_string_lossy().into_owned())
-}
-
-// Rust's Windows canonicalize() uses extended-length paths. Normalize only
-// their display representation, never the stored path or filesystem access.
-#[cfg(any(target_os = "windows", test))]
-fn windows_display_path(raw: &str, username: Option<&str>) -> String {
-    let display = raw.strip_prefix(r"\\?\UNC\").map_or_else(
-        || {
-            // Keep special device and volume GUID paths unambiguous.
-            raw.strip_prefix(r"\\?\")
-                .filter(|drive| {
-                    drive.as_bytes().get(0..3).is_some_and(|prefix| {
-                        prefix[0].is_ascii_alphabetic() && prefix[1..] == *b":\x5c"
-                    })
-                })
-                .unwrap_or(raw)
-                .to_owned()
-        },
-        |unc| format!(r"\\{unc}"),
-    );
-    if let Some(username) = username.filter(|value| !value.is_empty()) {
-        let prefix = format!(r"C:\Users\{username}");
-        if let Some(head) = display.get(..prefix.len())
-            && head.eq_ignore_ascii_case(&prefix)
-        {
-            let suffix = &display[prefix.len()..];
-            if suffix.is_empty() || suffix.starts_with('\\') || suffix.starts_with('/') {
-                return format!(r"C:\Users\%USERNAME%{suffix}");
-            }
-        }
-    }
-    display
-}
-
-fn sanitize_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    #[cfg(target_os = "windows")]
-    {
-        windows_display_path(&raw, std::env::var("USERNAME").ok().as_deref())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
-            let home = PathBuf::from(home).to_string_lossy().into_owned();
-            if let Some(suffix) = raw.strip_prefix(&home) {
-                return format!("$HOME{suffix}");
-            }
-        }
-        raw.into_owned()
-    }
 }
 
 #[cfg(test)]
@@ -1350,27 +1303,6 @@ mod tests {
         let frame = context.begin_frame();
         render_file_dialog_fallback(frame.ui(), &mut state);
         assert!(state.file_dialog_fallback_open());
-    }
-
-    #[test]
-    fn windows_paths_remove_only_display_prefix_and_hide_username() {
-        let cases = [
-            (
-                r"\\?\D:\Downloads\inverse laugh glide.smus",
-                r"D:\Downloads\inverse laugh glide.smus",
-            ),
-            (r"\\?\UNC\server\share\macro.smus", r"\\server\share\macro.smus"),
-            (
-                r"\\?\C:\Users\Example\Downloads\macro.smus",
-                r"C:\Users\%USERNAME%\Downloads\macro.smus",
-            ),
-            (r"C:\Users\ExampleOther\macro.smus", r"C:\Users\ExampleOther\macro.smus"),
-            (r"\\?\Volume{fixture}\macro.smus", r"\\?\Volume{fixture}\macro.smus"),
-            (r"\\.\device", r"\\.\device"),
-        ];
-        for (raw, expected) in cases {
-            assert_eq!(windows_display_path(raw, Some("example")), expected);
-        }
     }
 
     #[test]
