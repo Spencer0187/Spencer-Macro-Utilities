@@ -166,9 +166,7 @@ impl EvdevUinputInputDevice {
         }
 
         let virtual_device = create_virtual_device().map_err(|error| {
-            InputError::new(format!(
-                "Linux input backend failed to open /dev/uinput: {error}"
-            ))
+            InputError::new(format!("Linux input backend failed to open /dev/uinput: {error}"))
         })?;
         *lock(&self.virtual_device) = Some(virtual_device);
         std::thread::sleep(Duration::from_millis(150));
@@ -223,10 +221,8 @@ impl EvdevUinputInputDevice {
             let reader = Arc::clone(reader);
             threads.push(std::thread::spawn(move || reader_thread(&shared, &reader)));
         }
-        let known_paths: BTreeSet<_> = readers
-            .iter()
-            .map(|reader| lock(reader).path.clone())
-            .collect();
+        let known_paths: BTreeSet<_> =
+            readers.iter().map(|reader| lock(reader).path.clone()).collect();
         *lock(&self.device_paths) = known_paths.iter().cloned().collect();
         let shared = Arc::clone(&self.shared);
         threads.push(std::thread::spawn(move || {
@@ -270,9 +266,7 @@ impl EvdevUinputInputDevice {
                 } else {
                     forwarders.push(
                         create_forwarder(
-                            reader
-                                .device()
-                                .map_err(|error| InputError::new(error.to_string()))?,
+                            reader.device().map_err(|error| InputError::new(error.to_string()))?,
                         )
                         .map_err(|error| {
                             InputError::new(format!("Cannot create forwarding probe: {error}"))
@@ -305,9 +299,7 @@ impl EvdevUinputInputDevice {
         lock(&self.virtual_device).take();
         self.shared.key_states.clear();
         lock(&self.shared.held_counts).clear();
-        self.shared
-            .pending_binding_input
-            .store(KeyCode::NONE.raw(), Ordering::Relaxed);
+        self.shared.pending_binding_input.store(KeyCode::NONE.raw(), Ordering::Relaxed);
         self.initialized.store(false, Ordering::Release);
     }
 
@@ -323,16 +315,11 @@ impl EvdevUinputInputDevice {
 
     #[must_use]
     pub fn current_pressed_key(&self) -> Option<KeyCode> {
-        (1..256)
-            .map(KeyCode::new)
-            .find(|key| self.shared.key_states.is_down(*key))
+        (1..256).map(KeyCode::new).find(|key| self.shared.key_states.is_down(*key))
     }
 
     pub fn consume_next_transient_input(&self) -> Option<KeyCode> {
-        let raw = self
-            .shared
-            .pending_binding_input
-            .swap(KeyCode::NONE.raw(), Ordering::AcqRel);
+        let raw = self.shared.pending_binding_input.swap(KeyCode::NONE.raw(), Ordering::AcqRel);
         (raw != KeyCode::NONE.raw()).then_some(KeyCode::new(raw))
     }
 
@@ -373,26 +360,20 @@ impl KeyState for EvdevUinputInputDevice {
             ));
         }
         if !capture_key_supported(key) || vk_to_evdev(key).is_none() {
-            return Err(InputError::new(
-                "key is not supported for physical capture on Linux",
-            ));
+            return Err(InputError::new("key is not supported for physical capture on Linux"));
         }
         if self.shared.key_states.owns_capture(owner, key) {
             return Ok(());
         }
         let readers = lock(&self.readers);
-        let selected = readers
-            .iter()
-            .filter(|reader| lock(reader).supports_key(key))
-            .collect::<Vec<_>>();
+        let selected =
+            readers.iter().filter(|reader| lock(reader).supports_key(key)).collect::<Vec<_>>();
         if selected.is_empty() {
             return Err(InputError::new(
                 "no readable Linux keyboard can produce the requested key",
             ));
         }
-        let keyd_present = selected
-            .iter()
-            .any(|reader| lock(reader).is_keyd_keyboard());
+        let keyd_present = selected.iter().any(|reader| lock(reader).is_keyd_keyboard());
         // No input may be injected concurrently with this check. A grab here
         // is on SMU's own output only, never a user's physical input device.
         {
@@ -405,9 +386,7 @@ impl KeyState for EvdevUinputInputDevice {
             drop(output_guard);
         }
         if self.shared.key_states.is_down(key) {
-            return Err(InputError::retryable(
-                "release the physical key before capture",
-            ));
+            return Err(InputError::retryable("release the physical key before capture"));
         }
         // Do not silently capture only some of the sources for this key.
         for (path, device) in evdev::enumerate() {
@@ -448,8 +427,7 @@ impl KeyState for EvdevUinputInputDevice {
     }
 
     fn input_change_sequence(&self) -> Option<u64> {
-        self.is_initialized()
-            .then(|| self.shared.changes.sequence())
+        self.is_initialized().then(|| self.shared.changes.sequence())
     }
 
     fn wait_for_input_change(&self, since: u64, max_wait: Duration) {
@@ -547,11 +525,7 @@ impl InputInjector for EvdevUinputInputDevice {
 
     fn mouse_wheel(&self, delta: i32) {
         let value = if delta >= 0 { 1 } else { -1 };
-        self.emit(&[InputEvent::new(
-            EventType::RELATIVE.0,
-            RelativeAxisCode::REL_WHEEL.0,
-            value,
-        )]);
+        self.emit(&[InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_WHEEL.0, value)]);
     }
 }
 
@@ -560,14 +534,8 @@ fn resolve_character_with_x11(character: u8) -> Option<X11CharacterKey> {
     let setup = connection.setup();
     let minimum_keycode = setup.min_keycode;
     let maximum_keycode = setup.max_keycode;
-    let count = maximum_keycode
-        .checked_sub(minimum_keycode)?
-        .checked_add(1)?;
-    let keyboard = connection
-        .get_keyboard_mapping(minimum_keycode, count)
-        .ok()?
-        .reply()
-        .ok()?;
+    let count = maximum_keycode.checked_sub(minimum_keycode)?.checked_add(1)?;
+    let keyboard = connection.get_keyboard_mapping(minimum_keycode, count).ok()?.reply().ok()?;
     let modifiers = connection.get_modifier_mapping().ok()?.reply().ok()?;
     resolve_character_from_x11_maps(
         character,
@@ -625,10 +593,7 @@ fn resolve_character_from_x11_maps(
                 return None;
             }
             let modifier_evdev_keys = modifier_evdev_keys_for_state(state, modifier_keycodes)?;
-            return Some(X11CharacterKey {
-                evdev_key,
-                modifier_evdev_keys,
-            });
+            return Some(X11CharacterKey { evdev_key, modifier_evdev_keys });
         }
     }
     None
@@ -662,20 +627,17 @@ fn modifier_has_level3(
     let start = modifier_index.saturating_mul(per_modifier);
     let end = start.saturating_add(per_modifier);
     modifier_keycodes.get(start..end).is_some_and(|keys| {
-        keys.iter()
-            .copied()
-            .filter(|keycode| *keycode != 0)
-            .any(|keycode| {
-                keysyms_for_keycode(
-                    keycode,
-                    minimum_keycode,
-                    maximum_keycode,
-                    keysyms_per_keycode,
-                    keysyms,
-                )
-                .iter()
-                .any(|symbol| matches!(*symbol, XK_MODE_SWITCH | XK_ISO_LEVEL3_SHIFT))
-            })
+        keys.iter().copied().filter(|keycode| *keycode != 0).any(|keycode| {
+            keysyms_for_keycode(
+                keycode,
+                minimum_keycode,
+                maximum_keycode,
+                keysyms_per_keycode,
+                keysyms,
+            )
+            .iter()
+            .any(|symbol| matches!(*symbol, XK_MODE_SWITCH | XK_ISO_LEVEL3_SHIFT))
+        })
     })
 }
 
@@ -693,11 +655,7 @@ fn keysym_for_state(symbols: &[Keysym], state: u8, mod1_level3: bool, mod5_level
     let base = symbols.get(pair).copied().unwrap_or_default();
     let shifted = symbols.get(pair + 1).copied().unwrap_or_default();
     if shift {
-        if shifted != 0 {
-            shifted
-        } else {
-            ascii_upper_keysym(base)
-        }
+        if shifted != 0 { shifted } else { ascii_upper_keysym(base) }
     } else if shifted == 0 {
         ascii_lower_keysym(base)
     } else {
@@ -706,19 +664,11 @@ fn keysym_for_state(symbols: &[Keysym], state: u8, mod1_level3: bool, mod5_level
 }
 
 const fn ascii_lower_keysym(symbol: Keysym) -> Keysym {
-    if symbol >= b'A' as u32 && symbol <= b'Z' as u32 {
-        symbol + 32
-    } else {
-        symbol
-    }
+    if symbol >= b'A' as u32 && symbol <= b'Z' as u32 { symbol + 32 } else { symbol }
 }
 
 const fn ascii_upper_keysym(symbol: Keysym) -> Keysym {
-    if symbol >= b'a' as u32 && symbol <= b'z' as u32 {
-        symbol - 32
-    } else {
-        symbol
-    }
+    if symbol >= b'a' as u32 && symbol <= b'z' as u32 { symbol - 32 } else { symbol }
 }
 
 fn keysym_to_byte(symbol: Keysym) -> Option<u8> {
@@ -734,11 +684,8 @@ fn modifier_evdev_keys_for_state(state: u8, modifier_keycodes: &[u8]) -> Option<
         }
         let start = modifier_index * per_modifier;
         let end = start + per_modifier;
-        let modifier_keycode = modifier_keycodes
-            .get(start..end)?
-            .iter()
-            .copied()
-            .find(|keycode| *keycode >= 8)?;
+        let modifier_keycode =
+            modifier_keycodes.get(start..end)?.iter().copied().find(|keycode| *keycode >= 8)?;
         let evdev_key = u16::from(modifier_keycode) - 8;
         if evdev_key == 0 || evdev_key >= EVDEV_KEY_MAX_EXCLUSIVE {
             return None;
@@ -760,12 +707,7 @@ fn create_virtual_device() -> std::io::Result<VirtualDevice> {
     ]);
     VirtualDevice::builder()?
         .name(DEVICE_NAME)
-        .input_id(InputId::new(
-            BusType::BUS_USB,
-            SMU_VENDOR,
-            SMU_OUTPUT_PRODUCT,
-            1,
-        ))
+        .input_id(InputId::new(BusType::BUS_USB, SMU_VENDOR, SMU_OUTPUT_PRODUCT, 1))
         .with_keys(&keys)?
         .with_relative_axes(&axes)?
         .build()
@@ -784,17 +726,11 @@ fn is_keyd_keyboard(device: &Device) -> bool {
 fn verify_output_ungrabbed(output: &mut VirtualDevice) -> io::Result<()> {
     let mut nodes = output.enumerate_dev_nodes_blocking()?;
     let path = nodes.next().transpose()?.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "SMU virtual event node is not ready",
-        )
+        io::Error::new(io::ErrorKind::NotFound, "SMU virtual event node is not ready")
     })?;
     let mut device = Device::open(path)?;
     if device.get_key_state()?.iter().next().is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "SMU output has a held key",
-        ));
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "SMU output has a held key"));
     }
     device.grab()?;
     device.ungrab()
@@ -822,14 +758,9 @@ fn is_own_virtual_device(device: &Device) -> bool {
 fn looks_like_keyboard(device: &Device) -> bool {
     !is_own_virtual_device(device)
         && device.supported_keys().is_some_and(|keys| {
-            [
-                EvKeyCode::KEY_A,
-                EvKeyCode::KEY_SPACE,
-                EvKeyCode::KEY_ENTER,
-                EvKeyCode::KEY_ESC,
-            ]
-            .into_iter()
-            .any(|key| keys.contains(key))
+            [EvKeyCode::KEY_A, EvKeyCode::KEY_SPACE, EvKeyCode::KEY_ENTER, EvKeyCode::KEY_ESC]
+                .into_iter()
+                .any(|key| keys.contains(key))
         })
 }
 
@@ -841,13 +772,9 @@ fn looks_like_mouse(device: &Device) -> bool {
                 .any(|axis| axes.contains(axis))
         })
         && device.supported_keys().is_some_and(|keys| {
-            [
-                EvKeyCode::BTN_LEFT,
-                EvKeyCode::BTN_RIGHT,
-                EvKeyCode::BTN_MIDDLE,
-            ]
-            .into_iter()
-            .any(|key| keys.contains(key))
+            [EvKeyCode::BTN_LEFT, EvKeyCode::BTN_RIGHT, EvKeyCode::BTN_MIDDLE]
+                .into_iter()
+                .any(|key| keys.contains(key))
         })
 }
 
@@ -943,11 +870,7 @@ fn classify_interactive_event(event: &InputEvent) -> (bool, bool) {
 // happened. This also processes physical hotkeys immediately on kernel notification.
 // The bounded poll timeout retains the existing 50 ms shutdown/join bound.
 fn wait_for_evdev_readable(fd: RawFd, timeout: Duration) -> io::Result<bool> {
-    let mut descriptor = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
+    let mut descriptor = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     let millis = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
     // SAFETY: descriptor is a valid writable pollfd and libc::poll never retains the pointer.
     let ready = unsafe { libc::poll(&raw mut descriptor, 1, millis) };
@@ -955,10 +878,7 @@ fn wait_for_evdev_readable(fd: RawFd, timeout: Duration) -> io::Result<bool> {
         return Err(io::Error::last_os_error());
     }
     if descriptor.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::BrokenPipe,
-            "evdev device disconnected",
-        ));
+        return Err(io::Error::new(io::ErrorKind::BrokenPipe, "evdev device disconnected"));
     }
     Ok(ready > 0 && descriptor.revents & libc::POLLIN != 0)
 }
@@ -984,8 +904,7 @@ fn monitor_capture_topology(shared: &SharedInputState, known_paths: &BTreeSet<Pa
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("event"))
+                path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("event"))
             })
             .collect::<BTreeSet<_>>();
         if paths == previous_paths && keys == previous_keys {
@@ -1018,9 +937,7 @@ fn monitor_capture_topology(shared: &SharedInputState, known_paths: &BTreeSet<Pa
 }
 
 fn device_supports_key(device: &Device, key: KeyCode) -> bool {
-    device
-        .supported_keys()
-        .is_some_and(|keys| keys.iter().any(|raw| evdev_to_vk(raw.0) == key))
+    device.supported_keys().is_some_and(|keys| keys.iter().any(|raw| evdev_to_vk(raw.0) == key))
 }
 
 fn create_forwarder(device: &Device) -> io::Result<VirtualDevice> {
@@ -1049,12 +966,7 @@ fn create_forwarder(device: &Device) -> io::Result<VirtualDevice> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "device has no keys"))?;
     let mut builder = VirtualDevice::builder()?
         .name(FORWARDER_NAME)
-        .input_id(InputId::new(
-            BusType::BUS_USB,
-            SMU_VENDOR,
-            SMU_FORWARDER_PRODUCT,
-            1,
-        ))
+        .input_id(InputId::new(BusType::BUS_USB, SMU_VENDOR, SMU_FORWARDER_PRODUCT, 1))
         .with_keys(keys)?
         .with_properties(device.properties())?;
     if let Some(axes) = device.supported_relative_axes() {
@@ -1118,10 +1030,7 @@ impl ReaderDevice {
     }
 
     fn supports_key(&self, key: KeyCode) -> bool {
-        self.connected
-            && self
-                .device()
-                .is_ok_and(|device| device_supports_key(device, key))
+        self.connected && self.device().is_ok_and(|device| device_supports_key(device, key))
     }
 
     fn seed_physical_state(&mut self, shared: &SharedInputState) {
@@ -1199,11 +1108,8 @@ impl ReaderDevice {
                 }
             }
             let down = event.value() != 0;
-            let changed = if down {
-                self.held.insert(event.code())
-            } else {
-                self.held.remove(&event.code())
-            };
+            let changed =
+                if down { self.held.insert(event.code()) } else { self.held.remove(&event.code()) };
             suppressed = update_device_key(shared, event.code(), down, changed);
         } else if kind == EventType::RELATIVE
             && event.code() == RelativeAxisCode::REL_WHEEL.0
@@ -1233,17 +1139,10 @@ impl ReaderDevice {
             }
         } else if suppressed {
             // MSC_SCAN immediately before a captured EV_KEY belongs to that key.
-            while self
-                .pending
-                .last()
-                .is_some_and(|event| event.event_type() == EventType::MISC)
-            {
+            while self.pending.last().is_some_and(|event| event.event_type() == EventType::MISC) {
                 self.pending.pop();
             }
-        } else if !matches!(
-            kind,
-            EventType::LED | EventType::REPEAT | EventType::SYNCHRONIZATION
-        ) {
+        } else if !matches!(kind, EventType::LED | EventType::REPEAT | EventType::SYNCHRONIZATION) {
             self.pending.push(event);
         }
         Ok(())
@@ -1288,9 +1187,7 @@ fn capture_readers(
         if reader.forwarder.is_none() {
             reader.forwarder = Some(
                 create_forwarder(
-                    reader
-                        .device()
-                        .map_err(|error| InputError::new(error.to_string()))?,
+                    reader.device().map_err(|error| InputError::new(error.to_string()))?,
                 )
                 .map_err(|error| {
                     InputError::new(format!(
@@ -1306,10 +1203,7 @@ fn capture_readers(
     if created {
         std::thread::sleep(FORWARDER_SETTLE_TIME);
     }
-    let mut guards = selected
-        .iter()
-        .map(|reader| lock(reader))
-        .collect::<Vec<_>>();
+    let mut guards = selected.iter().map(|reader| lock(reader)).collect::<Vec<_>>();
     // Capture keyd first, so an EBUSY on a raw device is only accepted
     // with its known downstream route already secured.
     guards.sort_by_key(|reader| !reader.is_keyd_keyboard());
@@ -1386,9 +1280,7 @@ fn capture_readers(
             }
         }
         if shared.capture_faulted.load(Ordering::Acquire) {
-            return Err(InputError::new(
-                "Linux capture failed while a device disconnected",
-            ));
+            return Err(InputError::new("Linux capture failed while a device disconnected"));
         }
         shared.key_states.acquire(owner, key)
     })();
@@ -1433,11 +1325,7 @@ fn reader_thread(shared: &SharedInputState, reader: &Mutex<ReaderDevice>) {
         // Drain an in-flight physical press and all forwarded key presses
         // before handing the original device back to the compositor.
         if reader.grabbed
-            && !shared
-                .key_states
-                .captured_keys()
-                .iter()
-                .any(|key| reader.supports_key(*key))
+            && !shared.key_states.captured_keys().iter().any(|key| reader.supports_key(*key))
             && reader.held.is_empty()
             && reader.pending.is_empty()
             && reader
@@ -1770,12 +1658,8 @@ fn move_mouse_absolute_x11(x: i32, y: i32) -> Result<(), InputError> {
     let cookie = connection
         .warp_pointer(x11rb::NONE, screen.root, 0, 0, 0, 0, x, y)
         .map_err(|_| InputError::new("absolute X11 cursor movement failed"))?;
-    cookie
-        .check()
-        .map_err(|_| InputError::new("absolute X11 cursor movement failed"))?;
-    connection
-        .flush()
-        .map_err(|_| InputError::new("absolute X11 cursor movement failed"))?;
+    cookie.check().map_err(|_| InputError::new("absolute X11 cursor movement failed"))?;
+    connection.flush().map_err(|_| InputError::new("absolute X11 cursor movement failed"))?;
     Ok(())
 }
 
@@ -1860,19 +1744,14 @@ mod tests {
                     }
                 }
             }
-            assert!(
-                Instant::now() < deadline,
-                "uinput event node did not become readable"
-            );
+            assert!(Instant::now() < deadline, "uinput event node did not become readable");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
     fn test_observer(path: &Path) -> Device {
         let device = Device::open(path).expect("open test device observer");
-        device
-            .set_nonblocking(true)
-            .expect("nonblocking test device");
+        device.set_nonblocking(true).expect("nonblocking test device");
         device
     }
 
@@ -1908,9 +1787,7 @@ mod tests {
             create_forwarder(reader.device().expect("physical device")).expect("forwarder");
         let forward_path = test_virtual_node(&mut forwarder, FORWARDER_NAME);
         let mut delivered = test_observer(&forward_path);
-        delivered
-            .grab()
-            .expect("isolate delivered events from the user's desktop");
+        delivered.grab().expect("isolate delivered events from the user's desktop");
         reader.forwarder = Some(forwarder);
         let mut output = VirtualDevice::builder()
             .expect("uinput")
@@ -1921,16 +1798,12 @@ mod tests {
             .expect("synthetic output");
         let output_path = test_virtual_node(&mut output, "SMU isolated capture test output");
         let mut synthetic = test_observer(&output_path);
-        synthetic
-            .grab()
-            .expect("isolate injected events from the user's desktop");
+        synthetic.grab().expect("isolate injected events from the user's desktop");
         *lock(&backend.virtual_device) = Some(output);
         let key = KeyCode::new(0x45);
         let shared = backend.shared.as_ref();
         shared.key_states.acquire(1, key).expect("capture lease");
-        reader
-            .grab_idle()
-            .expect("grab only the isolated test source");
+        reader.grab_idle().expect("grab only the isolated test source");
 
         let mut send_physical = |reader: &mut ReaderDevice, code: EvKeyCode, value: i32| {
             physical
@@ -1982,9 +1855,7 @@ mod tests {
         assert!(!shared.key_states.has_captures());
         delivered.ungrab().expect("release forwarder observer");
         reader.stop_forwarding();
-        original_observer
-            .grab()
-            .expect("physical device released after capture");
+        original_observer.grab().expect("physical device released after capture");
         physical
             .emit(&[
                 InputEvent::new(EventType::KEY.0, EvKeyCode::KEY_E.0, 1),
@@ -1995,9 +1866,7 @@ mod tests {
             read_test_key_events(&mut original_observer),
             [(EvKeyCode::KEY_E.0, 1), (EvKeyCode::KEY_E.0, 0)]
         );
-        original_observer
-            .ungrab()
-            .expect("release original observer");
+        original_observer.ungrab().expect("release original observer");
         synthetic.ungrab().expect("release synthetic observer");
     }
 
@@ -2031,16 +1900,11 @@ mod tests {
         let upstream = Arc::new(Mutex::new(
             ReaderDevice::open(upstream_path.clone()).expect("upstream reader"),
         ));
-        let downstream_reader = Arc::new(Mutex::new(
-            ReaderDevice::open(downstream_path).expect("downstream reader"),
-        ));
-        let direct = Arc::new(Mutex::new(
-            ReaderDevice::open(direct_path).expect("direct reader"),
-        ));
+        let downstream_reader =
+            Arc::new(Mutex::new(ReaderDevice::open(downstream_path).expect("downstream reader")));
+        let direct = Arc::new(Mutex::new(ReaderDevice::open(direct_path).expect("direct reader")));
         let mut remapper = test_observer(&upstream_path);
-        remapper
-            .grab()
-            .expect("simulate existing remapper ownership");
+        remapper.grab().expect("simulate existing remapper ownership");
         assert!(lock(&downstream_reader).is_keyd_keyboard());
         assert!(!lock(&upstream).is_keyd_keyboard());
 
@@ -2051,14 +1915,8 @@ mod tests {
 
         // With the downstream route present, capture it AND any directly
         // available keyboard; don't compete with the upstream remapper.
-        capture_readers(
-            &shared,
-            &[&upstream, &direct, &downstream_reader],
-            1,
-            key,
-            true,
-        )
-        .expect("downstream and direct capture");
+        capture_readers(&shared, &[&upstream, &direct, &downstream_reader], 1, key, true)
+            .expect("downstream and direct capture");
         assert!(lock(&upstream).upstream_busy);
         assert!(!lock(&upstream).grabbed);
         assert!(lock(&downstream_reader).grabbed);
@@ -2080,9 +1938,7 @@ mod tests {
             downstream
                 .emit(&[InputEvent::new(EventType::KEY.0, EvKeyCode::KEY_E.0, value)])
                 .expect("downstream E");
-            lock(&downstream_reader)
-                .read_pending(&shared)
-                .expect("capture downstream E");
+            lock(&downstream_reader).read_pending(&shared).expect("capture downstream E");
             assert_eq!(shared.key_states.is_down(key), value == 1);
             assert!(read_test_key_events(&mut forwarded).is_empty());
         }
@@ -2091,9 +1947,7 @@ mod tests {
             downstream
                 .emit(&[InputEvent::new(EventType::KEY.0, EvKeyCode::KEY_A.0, value)])
                 .expect("downstream A");
-            lock(&downstream_reader)
-                .read_pending(&shared)
-                .expect("forward A");
+            lock(&downstream_reader).read_pending(&shared).expect("forward A");
         }
         assert_eq!(
             read_test_key_events(&mut forwarded),
@@ -2103,10 +1957,7 @@ mod tests {
         // A previously busy source resuming direct delivery invalidates
         // interception rather than silently leaving a bypass.
         lock(&upstream)
-            .process_event(
-                &shared,
-                InputEvent::new(EventType::KEY.0, EvKeyCode::KEY_A.0, 1),
-            )
+            .process_event(&shared, InputEvent::new(EventType::KEY.0, EvKeyCode::KEY_A.0, 1))
             .expect("simulate remapper releasing its device");
         assert!(shared.capture_faulted.load(Ordering::Acquire));
         assert!(!shared.key_states.owns_capture(1, key));
@@ -2133,9 +1984,7 @@ mod tests {
         *lock(&backend.virtual_device) = Some(output);
         lock(&backend.readers).push(Arc::new(Mutex::new(reader)));
         backend.initialized.store(true, Ordering::Release);
-        backend
-            .retry_keyd_compatibility()
-            .expect("independent output");
+        backend.retry_keyd_compatibility().expect("independent output");
         let mut remapper = test_observer(&output_path);
         remapper.grab().expect("simulate grabbed output");
         assert!(backend.retry_keyd_compatibility().is_err());
@@ -2144,9 +1993,7 @@ mod tests {
         remapper.grab().expect("simulate grabbed forwarder");
         assert!(backend.retry_keyd_compatibility().is_err());
         remapper.ungrab().expect("release forwarder");
-        backend
-            .retry_keyd_compatibility()
-            .expect("both output paths released");
+        backend.retry_keyd_compatibility().expect("both output paths released");
     }
 
     #[test]
@@ -2158,9 +2005,7 @@ mod tests {
         );
         verify_output_ungrabbed(&mut output).expect("unowned output");
         let mut remapper = test_observer(&path);
-        remapper
-            .grab()
-            .expect("simulate remapper intercepting output");
+        remapper.grab().expect("simulate remapper intercepting output");
         let error = verify_output_ungrabbed(&mut output).expect_err("output is intercepted");
         assert_eq!(error.raw_os_error(), Some(libc::EBUSY));
         remapper.ungrab().expect("release simulated remapper");
@@ -2180,15 +2025,10 @@ mod tests {
             worker_state.wait_for_change(initial, Duration::from_secs(1));
             start.elapsed()
         });
-        ready_rx
-            .recv_timeout(Duration::from_millis(200))
-            .expect("waiter started");
+        ready_rx.recv_timeout(Duration::from_millis(200)).expect("waiter started");
         set_key_state_from_evdev(&shared, EvKeyCode::KEY_A.0, true);
         let elapsed = worker.join().expect("waiter joined");
-        assert!(
-            elapsed < Duration::from_millis(200),
-            "physical key wake should be immediate"
-        );
+        assert!(elapsed < Duration::from_millis(200), "physical key wake should be immediate");
         assert_eq!(shared.changes.sequence(), initial + 1);
         // Autorepeat or duplicate states must not generate unnecessary wakeups.
         set_key_state_from_evdev(&shared, EvKeyCode::KEY_A.0, true);
@@ -2226,14 +2066,11 @@ mod tests {
     fn full_linux_keymap_matches_cpp_generated_fixture() {
         let fixture: Value = serde_json::from_str(KEYMAP_FIXTURE)
             .expect("generated C++ keymap fixture should be valid JSON");
-        let win_to_evdev = fixture["win_to_evdev"]
-            .as_array()
-            .expect("win_to_evdev should be an array");
+        let win_to_evdev =
+            fixture["win_to_evdev"].as_array().expect("win_to_evdev should be an array");
         for case in win_to_evdev {
             let vk = u32::try_from(
-                case["vk"]
-                    .as_u64()
-                    .expect("fixture vk should be an unsigned integer"),
+                case["vk"].as_u64().expect("fixture vk should be an unsigned integer"),
             )
             .expect("fixture vk should fit u32");
             let expected = case["evdev"]
@@ -2246,27 +2083,18 @@ mod tests {
             );
         }
 
-        let evdev_to_win = fixture["evdev_to_win"]
-            .as_array()
-            .expect("evdev_to_win should be an array");
+        let evdev_to_win =
+            fixture["evdev_to_win"].as_array().expect("evdev_to_win should be an array");
         for case in evdev_to_win {
             let evdev = u16::try_from(
-                case["evdev"]
-                    .as_u64()
-                    .expect("fixture evdev should be an unsigned integer"),
+                case["evdev"].as_u64().expect("fixture evdev should be an unsigned integer"),
             )
             .expect("fixture evdev should fit u16");
             let expected = u32::try_from(
-                case["vk"]
-                    .as_u64()
-                    .expect("fixture vk should be an unsigned integer"),
+                case["vk"].as_u64().expect("fixture vk should be an unsigned integer"),
             )
             .expect("fixture vk should fit u32");
-            assert_eq!(
-                evdev_to_vk(evdev).raw(),
-                expected,
-                "evdev mapping mismatch for {evdev}"
-            );
+            assert_eq!(evdev_to_vk(evdev).raw(), expected, "evdev mapping mismatch for {evdev}");
         }
     }
 
@@ -2277,17 +2105,11 @@ mod tests {
         modifiers[0] = 50;
         assert_eq!(
             resolve_character_from_x11_maps(b'1', 10, 10, 4, &symbols, &modifiers),
-            Some(X11CharacterKey {
-                evdev_key: 2,
-                modifier_evdev_keys: vec![]
-            })
+            Some(X11CharacterKey { evdev_key: 2, modifier_evdev_keys: vec![] })
         );
         assert_eq!(
             resolve_character_from_x11_maps(b'!', 10, 10, 4, &symbols, &modifiers),
-            Some(X11CharacterKey {
-                evdev_key: 2,
-                modifier_evdev_keys: vec![42]
-            })
+            Some(X11CharacterKey { evdev_key: 2, modifier_evdev_keys: vec![42] })
         );
     }
 
@@ -2312,17 +2134,11 @@ mod tests {
 
         assert_eq!(
             resolve_character_from_x11_maps(b'@', minimum, maximum, 4, &symbols, &modifiers,),
-            Some(X11CharacterKey {
-                evdev_key: 16,
-                modifier_evdev_keys: vec![84]
-            })
+            Some(X11CharacterKey { evdev_key: 16, modifier_evdev_keys: vec![84] })
         );
         assert_eq!(
             resolve_character_from_x11_maps(b'#', minimum, maximum, 4, &symbols, &modifiers,),
-            Some(X11CharacterKey {
-                evdev_key: 16,
-                modifier_evdev_keys: vec![42, 84]
-            })
+            Some(X11CharacterKey { evdev_key: 16, modifier_evdev_keys: vec![42, 84] })
         );
     }
 
@@ -2330,16 +2146,10 @@ mod tests {
     fn key_state_trait_forwards_pressed_and_transient_binding_inputs() {
         let device = EvdevUinputInputDevice::new();
         set_key_state_from_evdev(&device.shared, EvKeyCode::KEY_A.0, true);
-        device
-            .shared
-            .pending_binding_input
-            .store(KeyCode::MOUSE_WHEEL_UP.raw(), Ordering::Release);
+        device.shared.pending_binding_input.store(KeyCode::MOUSE_WHEEL_UP.raw(), Ordering::Release);
         let state: &dyn KeyState = &device;
         assert_eq!(state.current_pressed_key(), Some(KeyCode::A));
-        assert_eq!(
-            state.consume_next_transient_input(),
-            Some(KeyCode::MOUSE_WHEEL_UP)
-        );
+        assert_eq!(state.consume_next_transient_input(), Some(KeyCode::MOUSE_WHEEL_UP));
         assert_eq!(state.consume_next_transient_input(), None);
     }
 
@@ -2350,10 +2160,7 @@ mod tests {
         assert_eq!(vk_to_evdev(KeyCode::new(0x58)), Some(EvKeyCode::KEY_X));
         assert_eq!(vk_to_evdev(KeyCode::new(0x74)), Some(EvKeyCode::KEY_F5));
         assert_eq!(vk_to_evdev(KeyCode::LSHIFT), Some(EvKeyCode::KEY_LEFTSHIFT));
-        assert_eq!(
-            vk_to_evdev(KeyCode::RCONTROL),
-            Some(EvKeyCode::KEY_RIGHTCTRL)
-        );
+        assert_eq!(vk_to_evdev(KeyCode::RCONTROL), Some(EvKeyCode::KEY_RIGHTCTRL));
         assert_eq!(vk_to_evdev(KeyCode::MOUSE_WHEEL_UP), None);
         assert_eq!(vk_to_evdev(KeyCode::new(0x0F)), None);
     }
@@ -2413,9 +2220,6 @@ mod tests {
         let shared = SharedInputState::default();
         set_key_state_from_evdev(&shared, EvKeyCode::KEY_A.0, true);
         assert!(shared.key_states.is_down(KeyCode::A));
-        assert_eq!(
-            shared.pending_binding_input.load(Ordering::Acquire),
-            KeyCode::NONE.raw()
-        );
+        assert_eq!(shared.pending_binding_input.load(Ordering::Acquire), KeyCode::NONE.raw());
     }
 }

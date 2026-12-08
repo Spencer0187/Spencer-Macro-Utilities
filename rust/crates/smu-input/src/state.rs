@@ -18,9 +18,7 @@ pub trait KeyState: Send + Sync {
     /// Returns an error if interception is unavailable, the key is unsupported or held,
     /// or another owner already captures it.
     fn capture_key(&self, _owner: usize, _key: KeyCode) -> Result<(), crate::InputError> {
-        Err(crate::InputError::new(
-            "physical key capture is unavailable on this backend",
-        ))
+        Err(crate::InputError::new("physical key capture is unavailable on this backend"))
     }
 
     /// Whether a previously acquired capture lease is still healthy and owned.
@@ -85,10 +83,7 @@ fn exact_modifier_state(state: &dyn KeyState, hotkey: Hotkey) -> bool {
     let key = hotkey.key();
     let wants_win = hotkey.has_win() || matches!(key, KeyCode::LWIN | KeyCode::RWIN);
     let wants_ctrl = hotkey.has_ctrl()
-        || matches!(
-            key,
-            KeyCode::CONTROL | KeyCode::LCONTROL | KeyCode::RCONTROL
-        );
+        || matches!(key, KeyCode::CONTROL | KeyCode::LCONTROL | KeyCode::RCONTROL);
     let wants_alt =
         hotkey.has_alt() || matches!(key, KeyCode::MENU | KeyCode::LMENU | KeyCode::RMENU);
     let wants_shift =
@@ -146,16 +141,8 @@ mod tests {
     #[test]
     fn loose_mode_allows_extra_modifiers() {
         let pressed = state(&[KeyCode::A, KeyCode::CONTROL, KeyCode::SHIFT]);
-        assert!(is_hotkey_pressed(
-            &pressed,
-            Hotkey::new(0x2_0041),
-            HotkeyMatch::Loose
-        ));
-        assert!(!is_hotkey_pressed(
-            &pressed,
-            Hotkey::new(0x2_0041),
-            HotkeyMatch::Strict
-        ));
+        assert!(is_hotkey_pressed(&pressed, Hotkey::new(0x2_0041), HotkeyMatch::Loose));
+        assert!(!is_hotkey_pressed(&pressed, Hotkey::new(0x2_0041), HotkeyMatch::Strict));
     }
 
     #[test]
@@ -187,10 +174,7 @@ impl InputChanges {
     pub(crate) fn signal(&self) {
         // Use the waiter's mutex when advancing the sequence so an event
         // arriving between the predicate check and sleep cannot be lost.
-        let guard = self
-            .mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.sequence.fetch_add(1, Ordering::Release);
         drop(guard);
         self.changed.notify_all();
@@ -200,12 +184,8 @@ impl InputChanges {
         if self.sequence() != since {
             return;
         }
-        let guard = self
-            .mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _result = self
-            .changed
-            .wait_timeout_while(guard, max_wait, |()| self.sequence() == since);
+        let guard = self.mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _result =
+            self.changed.wait_timeout_while(guard, max_wait, |()| self.sequence() == since);
     }
 }

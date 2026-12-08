@@ -125,10 +125,7 @@ fn acquire_input_budget(input_count: usize) {
         return;
     }
     let state = INPUT_BUDGET_STATE.get_or_init(|| {
-        Mutex::new(InputBudgetState {
-            reset_time: Instant::now(),
-            remaining: GUI_INPUT_BUDGET,
-        })
+        Mutex::new(InputBudgetState { reset_time: Instant::now(), remaining: GUI_INPUT_BUDGET })
     });
     loop {
         let sleep_for = {
@@ -146,9 +143,7 @@ fn acquire_input_budget(input_count: usize) {
                 state.remaining -= input_count;
                 return;
             }
-            GUI_INPUT_BUDGET_SLICE
-                .saturating_sub(elapsed)
-                .max(Duration::from_millis(1))
+            GUI_INPUT_BUDGET_SLICE.saturating_sub(elapsed).max(Duration::from_millis(1))
         };
         std::thread::sleep(sleep_for);
     }
@@ -198,10 +193,7 @@ fn physical_keys() -> &'static PhysicalKeys {
 }
 
 fn keyboard_hook_message(wparam: WPARAM) -> bool {
-    matches!(
-        u32::try_from(wparam),
-        Ok(WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP)
-    )
+    matches!(u32::try_from(wparam), Ok(WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP))
 }
 
 unsafe extern "system" fn keyboard_activity_hook(
@@ -253,9 +245,7 @@ unsafe extern "system" fn binding_mouse_wheel_hook(
                 );
                 observe_physical_key(key, down);
             } else if message == WM_MOUSEWHEEL {
-                let delta = u16::try_from(event.mouseData >> 16)
-                    .unwrap_or_default()
-                    .cast_signed();
+                let delta = u16::try_from(event.mouseData >> 16).unwrap_or_default().cast_signed();
                 if let Some(key) = windows_wheel_direction(delta) {
                     PENDING_BINDING_INPUT.store(key.raw(), Ordering::Release);
                     input_changes().signal();
@@ -273,13 +263,7 @@ fn wheel_hook_thread() {
     unsafe {
         WHEEL_HOOK_THREAD_ID.store(GetCurrentThreadId(), Ordering::Release);
         let mut message = MSG::default();
-        let _ = PeekMessageW(
-            &raw mut message,
-            std::ptr::null_mut(),
-            WM_USER,
-            WM_USER,
-            PM_NOREMOVE,
-        );
+        let _ = PeekMessageW(&raw mut message, std::ptr::null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
         let module = GetModuleHandleW(std::ptr::null());
         let keyboard_hook =
             SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_activity_hook), module, 0);
@@ -421,11 +405,8 @@ fn scan_code_for_virtual_key(vk: u16) -> u16 {
     // arguments. The low byte matches C++ `ScanCodeForVirtualKey`.
     unsafe {
         u16::try_from(
-            MapVirtualKeyExW(
-                u32::from(vk),
-                MAPVK_VK_TO_VSC_EX,
-                foreground_keyboard_layout(),
-            ) & 0xFF,
+            MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC_EX, foreground_keyboard_layout())
+                & 0xFF,
         )
         .unwrap_or_default()
     }
@@ -477,11 +458,7 @@ pub fn set_left_mouse_button_direct(down: bool) {
                 dx: 0,
                 dy: 0,
                 mouseData: 0,
-                dwFlags: if down {
-                    MOUSEEVENTF_LEFTDOWN
-                } else {
-                    MOUSEEVENTF_LEFTUP
-                },
+                dwFlags: if down { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_LEFTUP },
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -615,9 +592,7 @@ fn press_character_native(character: u8, delay_ms: i32) -> bool {
     key_downs.push(key_down);
     dispatch_inputs(&key_downs);
 
-    std::thread::sleep(Duration::from_millis(
-        u64::try_from(delay_ms.max(0)).unwrap_or_default(),
-    ));
+    std::thread::sleep(Duration::from_millis(u64::try_from(delay_ms.max(0)).unwrap_or_default()));
 
     let mut key_ups = Vec::with_capacity(key_downs.len());
     if let Some(input) = layout_scan_input(virtual_key, layout, true) {
@@ -636,46 +611,11 @@ fn press_character_native(character: u8, delay_ms: i32) -> bool {
 
 fn mouse_button_input(vk: u16, down: bool) -> INPUT {
     let (flags, data) = match vk {
-        0x01 => (
-            if down {
-                MOUSEEVENTF_LEFTDOWN
-            } else {
-                MOUSEEVENTF_LEFTUP
-            },
-            0,
-        ),
-        0x02 => (
-            if down {
-                MOUSEEVENTF_RIGHTDOWN
-            } else {
-                MOUSEEVENTF_RIGHTUP
-            },
-            0,
-        ),
-        0x04 => (
-            if down {
-                MOUSEEVENTF_MIDDLEDOWN
-            } else {
-                MOUSEEVENTF_MIDDLEUP
-            },
-            0,
-        ),
-        0x05 => (
-            if down {
-                MOUSEEVENTF_XDOWN
-            } else {
-                MOUSEEVENTF_XUP
-            },
-            u32::from(XBUTTON1),
-        ),
-        0x06 => (
-            if down {
-                MOUSEEVENTF_XDOWN
-            } else {
-                MOUSEEVENTF_XUP
-            },
-            u32::from(XBUTTON2),
-        ),
+        0x01 => (if down { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_LEFTUP }, 0),
+        0x02 => (if down { MOUSEEVENTF_RIGHTDOWN } else { MOUSEEVENTF_RIGHTUP }, 0),
+        0x04 => (if down { MOUSEEVENTF_MIDDLEDOWN } else { MOUSEEVENTF_MIDDLEUP }, 0),
+        0x05 => (if down { MOUSEEVENTF_XDOWN } else { MOUSEEVENTF_XUP }, u32::from(XBUTTON1)),
+        0x06 => (if down { MOUSEEVENTF_XDOWN } else { MOUSEEVENTF_XUP }, u32::from(XBUTTON2)),
         // C++ treats the full VK_LBUTTON..VK_XBUTTON2 range as mouse input, including VK_CANCEL.
         _ => (0, 0),
     };
@@ -694,11 +634,7 @@ fn inject_virtual_key(key: KeyCode, extended: bool, down: bool) {
     if scan_code == 0 {
         return;
     }
-    dispatch(&keyboard_input(
-        scan_code,
-        extended || windows_is_extended_virtual_key(vk),
-        !down,
-    ));
+    dispatch(&keyboard_input(scan_code, extended || windows_is_extended_virtual_key(vk), !down));
 }
 
 impl KeyState for WindowsKeyState {
@@ -737,9 +673,7 @@ impl KeyState for WindowsKeyState {
 
     fn capture_key(&self, owner: usize, key: KeyCode) -> Result<(), InputError> {
         if !keyboard_activity_hook_ready() || !WHEEL_HOOK_READY.load(Ordering::Acquire) {
-            return Err(InputError::new(
-                "Windows physical keyboard hook is unavailable",
-            ));
+            return Err(InputError::new("Windows physical keyboard hook is unavailable"));
         }
         if !capture_key_supported(key) {
             return Err(InputError::new("key is not supported for physical capture"));

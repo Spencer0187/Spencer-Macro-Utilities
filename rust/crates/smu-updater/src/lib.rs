@@ -963,7 +963,13 @@ mod tests {
         assert_eq!(score_windows_asset_name("Spencer-Macro-Utilities-V3.4.0-Windows-Setup.exe"), 0);
         assert_eq!(score_windows_asset_name("other.smu"), 0);
         assert_eq!(score_macos_asset_name("Spencer-Macro-Utilities-Windows.smu"), 0);
-        assert_eq!(score_linux_asset_name("Spencer-Macro-Utilities-Windows.smu", LinuxArchitecture::X86_64), 0);
+        assert_eq!(
+            score_linux_asset_name(
+                "Spencer-Macro-Utilities-Windows.smu",
+                LinuxArchitecture::X86_64
+            ),
+            0
+        );
         assert_eq!(
             score_windows_asset_name("Spencer-Macro-Utilities-V3.3.0-macOS-universal.zip"),
             0

@@ -18,7 +18,11 @@ unsafe extern "system" {
 
 fn delivered(key: KeyCode) -> bool {
     // SAFETY: GetAsyncKeyState reads the active desktop's asynchronous key state.
-    unsafe { GetAsyncKeyState(i32::try_from(key.raw()).expect("valid virtual key")).cast_unsigned() & 0x8000 != 0 }
+    unsafe {
+        GetAsyncKeyState(i32::try_from(key.raw()).expect("valid virtual key")).cast_unsigned()
+            & 0x8000
+            != 0
+    }
 }
 
 fn phase(name: &str) {
