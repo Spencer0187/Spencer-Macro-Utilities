@@ -1,6 +1,7 @@
 use crate::{
     ProcessControl, ProcessDiscovery, ProcessForeground, ProcessRecord,
-    macos_process_candidate_matches, macos_select_main_pid,
+    macos_is_roblox_player_alias, macos_normalize_process_name, macos_process_candidate_matches,
+    macos_select_main_pid,
 };
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
@@ -46,6 +47,19 @@ impl MacosProcessService {
     }
 
     fn app_matches(app: &NSRunningApplication, query: &str) -> bool {
+        if macos_is_roblox_player_alias(&macos_normalize_process_name(query)) {
+            // A helper's display name can be "Roblox" as well. Prefer the
+            // executable or official Player bundle identifier over display names.
+            if let Some(identifier) = app.bundleIdentifier() {
+                let identifier = identifier.to_string();
+                if identifier.to_ascii_lowercase().starts_with("com.roblox.") {
+                    return macos_process_candidate_matches(&identifier, query);
+                }
+            }
+            if let Some(executable) = app.executableURL().and_then(|url| url.lastPathComponent()) {
+                return macos_process_candidate_matches(&executable.to_string(), query);
+            }
+        }
         Self::candidate_names(app)
             .iter()
             .any(|candidate| macos_process_candidate_matches(candidate, query))
@@ -63,9 +77,11 @@ impl MacosProcessService {
         let Ok(pid) = libc::pid_t::try_from(pid) else {
             return false;
         };
-        autoreleasepool(|_| {
-            NSRunningApplication::runningApplicationWithProcessIdentifier(pid).is_some()
-        })
+        // Numeric selectors refer to processes, including CLI/headless targets,
+        // which are not necessarily represented by NSRunningApplication.
+        // SAFETY: pid is a validated positive process identifier; signal 0 checks existence.
+        (unsafe { libc::kill(pid, 0) == 0 })
+            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 
     fn uncached_find_all(selector: &str) -> Vec<u32> {

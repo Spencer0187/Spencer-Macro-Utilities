@@ -1039,6 +1039,29 @@ magic constants. Pixel parity is the requirement, not preservation of the old im
   signal target and 2.717 ms for the cgroup target. Native privileged Sober
   and Windows/macOS stress tests remain outstanding.
 
+## December 7 native macOS suspension verification
+
+- Native ARM64 build on the Apple M2 Mac passed all 12 process and 42 runtime
+  tests. Both macOS and Fedora process-crate Clippy passed. Native stress on
+  disposable processes passed 300 timed cycles, 100 repeated/independent
+  interleavings, and 800 cycles across four concurrent workers, including
+  external resume followed by another suspension and exited-target cleanup.
+- Live discovery exposed a legacy substring match that selected the Roblox
+  menu bar helper (`com.roblox.RobloxPlayer.MenuBar`) alongside Player.
+  Restrict aliases to exact Player names/identifiers and prioritize official
+  bundle identity or executable name over display name. Numeric PID selection
+  now also accepts running non-GUI processes via signal-zero existence checks.
+  All four Player selectors were verified on the live Mac after the fix.
+- Native Roblox (200 cycles each): process-level observed median stop 0.0392 ms,
+  p95 0.2184 ms, p99 0.9478 ms; resume median 0.0257 ms, p95 0.0953 ms,
+  p99 0.2216 ms. Direct SIGSTOP/SIGCONT median 0.0409/0.0263 ms.
+  Measured with proc_pidinfo BSD process status, not per-thread inspection
+  or physical-hotkey-to-frame latency.
+- Process-control testing did not require Accessibility permissions. The existing
+  installed bundle is ad-hoc signed; rebuilding does not reliably preserve
+  Accessibility authorization. Native GUI/input authorization and full
+  end-to-end hotkey testing remain separate from this backend verification.
+
 ## Release cutover readiness
 
 Application-code parity is complete enough that the remaining work is release promotion rather than another

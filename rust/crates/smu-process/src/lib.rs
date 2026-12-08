@@ -237,17 +237,22 @@ pub(crate) fn macos_process_candidate_matches(candidate: &str, query: &str) -> b
         return false;
     }
     let normalized_candidate = macos_normalize_process_name(candidate);
-    if matches!(normalized_query.as_str(), "roblox" | "robloxplayer" | "robloxplayerbeta") {
-        if normalized_candidate.contains("studio") {
-            return false;
-        }
+    if macos_is_roblox_player_alias(&normalized_query) {
         return matches!(
             normalized_candidate.as_str(),
-            "roblox" | "robloxplayer" | "robloxplayerbeta"
-        ) || normalized_candidate.contains("robloxplayer")
-            || normalized_candidate.contains("com.roblox.roblox");
+            "roblox"
+                | "robloxplayer"
+                | "robloxplayerbeta"
+                | "com.roblox.roblox"
+                | "com.roblox.robloxplayer"
+        );
     }
     normalized_candidate == normalized_query
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_is_roblox_player_alias(normalized_query: &str) -> bool {
+    matches!(normalized_query, "roblox" | "robloxplayer" | "robloxplayerbeta")
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -392,11 +397,21 @@ mod tests {
     }
 
     #[test]
-    fn macos_roblox_aliases_match_player_candidates_but_exclude_studio() {
+    fn macos_roblox_aliases_match_player_candidates_but_exclude_helpers() {
         for query in ["roblox", "RobloxPlayer", "ROBLOXPLAYERBETA.EXE"] {
             assert!(macos_process_candidate_matches("RobloxPlayerBeta.app", query));
             assert!(macos_process_candidate_matches("com.roblox.roblox", query));
-            assert!(!macos_process_candidate_matches("RobloxStudio.app", query));
+            assert!(macos_process_candidate_matches("com.roblox.RobloxPlayer", query));
+            for helper in [
+                "RobloxStudio.app",
+                "RobloxMenuBar.app",
+                "com.roblox.RobloxPlayer.MenuBar",
+                "RobloxPlayerInstaller",
+                "RobloxCrashHandler",
+                "com.roblox.RobloxStudio",
+            ] {
+                assert!(!macos_process_candidate_matches(helper, query), "{helper}");
+            }
         }
         assert!(macos_process_candidate_matches("Discord.app", "discord"));
         assert!(!macos_process_candidate_matches("Discord Helper.app", "discord"));
