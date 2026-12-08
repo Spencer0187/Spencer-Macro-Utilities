@@ -530,6 +530,9 @@ fn render_control(
             }
         }
         SettingsUiControlKind::SliderInt => {
+            if control.width > 0.0 {
+                ui.set_next_item_width(control.width);
+            }
             let mut current = value
                 .and_then(Value::as_i64)
                 .and_then(|value| i32::try_from(value).ok())
@@ -539,12 +542,18 @@ fn render_control(
             }
         }
         SettingsUiControlKind::SliderFloat => {
+            if control.width > 0.0 {
+                ui.set_next_item_width(control.width);
+            }
             let mut current = value.and_then(Value::as_f64).unwrap_or(control.default_float);
             if ui.slider(&control.label, control.min_float, control.max_float, &mut current) {
                 return Some(setting_value(index, control, json!(current)));
             }
         }
         SettingsUiControlKind::Dropdown => {
+            if control.width > 0.0 {
+                ui.set_next_item_width(control.width);
+            }
             let current = value.and_then(Value::as_str).unwrap_or(&control.default_text).to_owned();
             let mut selected = control.items.iter().position(|item| item == &current).unwrap_or(0);
             let items = control.items.iter().map(String::as_str).collect::<Vec<_>>();
@@ -1128,15 +1137,54 @@ fn script_label(script: &ScriptRecordSnapshot) -> String {
         .map_or_else(|| "Imported Script".to_owned(), |stem| stem.to_string_lossy().into_owned())
 }
 
-fn sanitize_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
-        let home = PathBuf::from(home).to_string_lossy().into_owned();
-        if let Some(suffix) = raw.strip_prefix(&home) {
-            return format!("$HOME{suffix}");
+// Rust's Windows canonicalize() uses extended-length paths. Normalize only
+// their display representation, never the stored path or filesystem access.
+#[cfg(any(target_os = "windows", test))]
+fn windows_display_path(raw: &str, username: Option<&str>) -> String {
+    let display = raw.strip_prefix(r"\\?\UNC\").map_or_else(
+        || {
+            // Keep special device and volume GUID paths unambiguous.
+            raw.strip_prefix(r"\\?\")
+                .filter(|drive| {
+                    drive.as_bytes().get(0..3).is_some_and(|prefix| {
+                        prefix[0].is_ascii_alphabetic() && prefix[1..] == *b":\x5c"
+                    })
+                })
+                .unwrap_or(raw)
+                .to_owned()
+        },
+        |unc| format!(r"\\{unc}"),
+    );
+    if let Some(username) = username.filter(|value| !value.is_empty()) {
+        let prefix = format!(r"C:\Users\{username}");
+        if let Some(head) = display.get(..prefix.len())
+            && head.eq_ignore_ascii_case(&prefix)
+        {
+            let suffix = &display[prefix.len()..];
+            if suffix.is_empty() || suffix.starts_with('\\') || suffix.starts_with('/') {
+                return format!(r"C:\Users\%USERNAME%{suffix}");
+            }
         }
     }
-    raw.into_owned()
+    display
+}
+
+fn sanitize_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(target_os = "windows")]
+    {
+        windows_display_path(&raw, std::env::var("USERNAME").ok().as_deref())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+            let home = PathBuf::from(home).to_string_lossy().into_owned();
+            if let Some(suffix) = raw.strip_prefix(&home) {
+                return format!("$HOME{suffix}");
+            }
+        }
+        raw.into_owned()
+    }
 }
 
 #[cfg(test)]
@@ -1146,6 +1194,8 @@ mod tests {
     use super::*;
     use smu_core::Hotkey;
     use smu_scripting::{ImportedScriptMetadata, SCRIPT_UNBOUND_HOTKEY};
+
+    static IMGUI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn snapshot(path: &str) -> ScriptRecordSnapshot {
         ScriptRecordSnapshot {
@@ -1285,6 +1335,7 @@ mod tests {
 
     #[test]
     fn fallback_renderer_keeps_modal_active_in_headless_imgui_frame() {
+        let _guard = IMGUI_TEST_LOCK.lock().expect("ImGui test lock");
         let mut context = dear_imgui_rs::Context::create();
         let _ = context.set_ini_filename::<PathBuf>(None);
         context
@@ -1299,6 +1350,68 @@ mod tests {
         let frame = context.begin_frame();
         render_file_dialog_fallback(frame.ui(), &mut state);
         assert!(state.file_dialog_fallback_open());
+    }
+
+    #[test]
+    fn windows_paths_remove_only_display_prefix_and_hide_username() {
+        let cases = [
+            (
+                r"\\?\D:\Downloads\inverse laugh glide.smus",
+                r"D:\Downloads\inverse laugh glide.smus",
+            ),
+            (r"\\?\UNC\server\share\macro.smus", r"\\server\share\macro.smus"),
+            (
+                r"\\?\C:\Users\Example\Downloads\macro.smus",
+                r"C:\Users\%USERNAME%\Downloads\macro.smus",
+            ),
+            (r"C:\Users\ExampleOther\macro.smus", r"C:\Users\ExampleOther\macro.smus"),
+            (r"\\?\Volume{fixture}\macro.smus", r"\\?\Volume{fixture}\macro.smus"),
+            (r"\\.\device", r"\\.\device"),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(windows_display_path(raw, Some("example")), expected);
+        }
+    }
+
+    #[test]
+    fn custom_slider_and_dropdown_widths_match_script_arguments() {
+        let _guard = IMGUI_TEST_LOCK.lock().expect("ImGui test lock");
+        let mut context = dear_imgui_rs::Context::create();
+        let _ = context.set_ini_filename::<PathBuf>(None);
+        context.font_atlas().try_claim_legacy_renderer().expect("font atlas").build();
+        context.io_mut().set_display_size([1180.0, 700.0]);
+        context.io_mut().set_delta_time(1.0 / 60.0);
+        let mut capture = smu_scripting::SettingsUiCapture::default();
+        capture.begin();
+        capture.record_slider_int("int".to_owned(), "##int".to_owned(), 60, 1, 240, 180.0);
+        capture.record_slider_float("float".to_owned(), "##float".to_owned(), 1.0, 0.0, 2.0, 260.0);
+        capture.record_dropdown(
+            "dropdown".to_owned(),
+            "##dropdown".to_owned(),
+            vec!["a".to_owned()],
+            "a".to_owned(),
+            140.0,
+        );
+        capture.record_slider_int("default".to_owned(), "##default".to_owned(), 60, 1, 240, 0.0);
+        capture.finish(true);
+        let script = snapshot("test.smus");
+        let mut keys = keybind::CaptureState::default();
+        let frame = context.begin_frame();
+        let ui = frame.ui();
+        ui.window("width regression").size([900.0, 400.0], Condition::Always).build(|| {
+            let default_width = ui.calc_item_width();
+            for (control, expected) in
+                capture.controls().iter().zip([180.0, 260.0, 140.0, default_width])
+            {
+                let _ = render_control(ui, 0, &script, control, &mut keys);
+                assert!(
+                    (ui.item_rect_size()[0] - expected).abs() < 0.1,
+                    "{:?}: expected {expected}, got {}",
+                    control.kind,
+                    ui.item_rect_size()[0]
+                );
+            }
+        });
     }
 
     #[test]
