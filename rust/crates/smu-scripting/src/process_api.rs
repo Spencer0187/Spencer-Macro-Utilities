@@ -121,26 +121,20 @@ pub(crate) fn set_freeze(
         return;
     };
 
+    let mut frozen = process_context.frozen_guard();
     if enabled {
-        let pids = {
-            let mut frozen = process_context.frozen_guard();
-            if frozen.is_empty() {
-                *frozen = discover_targets(process_context, discovery);
+        if frozen.is_empty() {
+            *frozen = discover_targets(process_context, discovery)
+                .into_iter()
+                .filter(|&pid| control.suspend(pid))
+                .collect();
+        } else {
+            for &pid in frozen.iter() {
+                let _ = control.suspend(pid);
             }
-            frozen.clone()
-        };
-        for pid in pids {
-            let _ = control.suspend(pid);
         }
-        return;
-    }
-
-    let pids = {
-        let mut frozen = process_context.frozen_guard();
-        std::mem::take(&mut *frozen)
-    };
-    for pid in pids {
-        let _ = control.resume(pid);
+    } else {
+        frozen.retain(|&pid| !control.resume(pid));
     }
 }
 
@@ -213,6 +207,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct FakeControl {
         events: Mutex<Vec<Event>>,
+        failed_resumes: Mutex<Vec<u32>>,
     }
 
     impl FakeControl {
@@ -229,7 +224,7 @@ mod tests {
 
         fn resume(&self, pid: u32) -> bool {
             self.events.lock().expect("process event lock").push(Event::Resume(pid));
-            true
+            !self.failed_resumes.lock().expect("failed resume lock").contains(&pid)
         }
     }
 
@@ -301,6 +296,29 @@ mod tests {
         vm.execute_source("freeze(true)", "all.lua").expect("freeze should execute");
         assert_eq!(process.frozen_pids(), [20, 21]);
         assert_eq!(control.events(), [Event::Suspend(20), Event::Suspend(21)]);
+    }
+
+    #[test]
+    fn failed_lua_resume_remains_tracked_until_retry_succeeds() {
+        let (vm, _, process, control) = vm_with_process();
+        process.set_target_selector("game", true);
+        vm.execute_source("freeze(true)", "freeze.lua").expect("freeze");
+        control.failed_resumes.lock().expect("failed resume lock").push(21);
+        vm.execute_source("freeze(false)", "freeze.lua").expect("partial thaw");
+        assert_eq!(process.frozen_pids(), [21]);
+        control.failed_resumes.lock().expect("failed resume lock").clear();
+        vm.execute_source("freeze(false)", "freeze.lua").expect("retry thaw");
+        assert!(process.frozen_pids().is_empty());
+        assert_eq!(
+            control.events(),
+            [
+                Event::Suspend(20),
+                Event::Suspend(21),
+                Event::Resume(20),
+                Event::Resume(21),
+                Event::Resume(21)
+            ]
+        );
     }
 
     #[test]

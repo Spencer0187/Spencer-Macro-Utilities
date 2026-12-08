@@ -36,6 +36,7 @@ impl ProcessRecord {
 /// implementations can vary independently.
 pub trait ProcessControl: Send + Sync {
     fn suspend(&self, pid: u32) -> bool;
+    /// Return true if the target was released or is confirmed no longer running.
     fn resume(&self, pid: u32) -> bool;
 }
 

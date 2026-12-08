@@ -1,15 +1,44 @@
 use super::ProcDiscovery;
 use crate::{ProcessControl, ProcessDiscovery, ProcessRecord};
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 const FREEZE_GROUP_NAME: &str = "smu_freeze";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ProcessIdentity {
+    pid: u32,
+    start_ticks: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FreezeMethod {
+    Signal,
+    Cgroup,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FrozenMember {
+    identity: ProcessIdentity,
+    method: FreezeMethod,
+}
+
+type FrozenTree = Arc<Mutex<Vec<FrozenMember>>>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn freeze_group_name(pid: u32) -> String {
+    format!("{FREEZE_GROUP_NAME}-{pid}")
+}
 const HELPER_TIMEOUT: Duration = Duration::from_secs(2);
 const HELPER_RESPONSE_LIMIT: u64 = 1024;
 
@@ -121,7 +150,7 @@ impl FreezeHelperClient for UnixFreezeHelper {
 
     fn set_suspended(&self, pid: u32, suspended: bool) -> bool {
         let state = i32::from(suspended);
-        self.command(&format!("freeze {pid} {state}")).as_deref() == Some("OK")
+        self.command(&format!("freeze-isolated {pid} {state}")).as_deref() == Some("OK")
     }
 }
 
@@ -132,6 +161,7 @@ pub struct ProcCgroupProcessControl {
     signal_sender: Arc<dyn SignalSender>,
     helper: Arc<dyn FreezeHelperClient>,
     authorization: Arc<dyn FreezeHelperAuthorization>,
+    frozen_trees: Mutex<HashMap<u32, FrozenTree>>,
 }
 
 impl fmt::Debug for ProcCgroupProcessControl {
@@ -152,6 +182,7 @@ impl Default for ProcCgroupProcessControl {
             signal_sender: Arc::new(LibcSignalSender),
             helper: Arc::new(UnixFreezeHelper::default()),
             authorization: Arc::new(DenyFreezeHelperAuthorization),
+            frozen_trees: Mutex::default(),
         }
     }
 }
@@ -208,30 +239,82 @@ impl ProcCgroupProcessControl {
     }
 
     fn process_tree(&self, root_pid: u32) -> Vec<u32> {
-        if !self.process_exists(root_pid) {
+        let Ok(records) = ProcDiscovery::new(&self.proc_root).snapshot() else {
             return Vec::new();
+        };
+        // Rosemary runs the guest's threads in the host itself. Its other guest
+        // processes (including a potentially shared server) are not Player threads.
+        if records.iter().any(|record| record.pid == root_pid && record.rosemary_player) {
+            return vec![root_pid];
         }
-        let records = ProcDiscovery::new(&self.proc_root).snapshot().unwrap_or_default();
         process_tree_from_records(root_pid, &records)
     }
 
+    fn identity(&self, pid: u32) -> io::Result<Option<ProcessIdentity>> {
+        let stat = match fs::read_to_string(self.proc_root.join(pid.to_string()).join("stat")) {
+            Ok(stat) => stat,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some((_, tail)) = stat.rsplit_once(')') else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid process stat"));
+        };
+        let mut fields = tail.split_ascii_whitespace();
+        if matches!(fields.next(), Some("Z" | "X" | "x")) {
+            return Ok(None);
+        }
+        let start_ticks = fields.nth(18).and_then(|field| field.parse().ok()).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "missing process start time")
+        })?;
+        Ok(Some(ProcessIdentity { pid, start_ticks }))
+    }
+
     fn cgroup_operation(current: &Path, pid: u32, suspend: bool) -> io::Result<()> {
-        let already_child = is_smu_freeze_cgroup(current);
+        let already_child = is_smu_freeze_cgroup(current, pid);
         let (parent, child) = if already_child {
             let parent = current.parent().unwrap_or(current).to_path_buf();
             (parent, current.to_path_buf())
         } else {
-            (current.to_path_buf(), current.join(FREEZE_GROUP_NAME))
+            (current.to_path_buf(), current.join(freeze_group_name(pid)))
         };
-
         if suspend {
-            match fs::create_dir(&child) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
+            if already_child {
+                return fs::write(child.join("cgroup.freeze"), "1");
             }
-            fs::write(child.join("cgroup.procs"), pid.to_string())?;
-            fs::write(child.join("cgroup.freeze"), "1")?;
+            // A dedicated group avoids one target's thaw releasing a second target.
+            let created = match fs::create_dir(&child) {
+                Ok(()) => true,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+                Err(error) => return Err(error),
+            };
+            let pid_text = pid.to_string();
+            if !created
+                && fs::read_to_string(child.join("cgroup.procs"))?
+                    .split_ascii_whitespace()
+                    .any(|member| member != pid_text)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "freezer contains another process",
+                ));
+            }
+            if !created {
+                // A leftover empty freezer might still have freeze=1.
+                fs::write(child.join("cgroup.freeze"), "0")?;
+            }
+            if let Err(error) = fs::write(child.join("cgroup.procs"), &pid_text) {
+                if created {
+                    let _ = fs::remove_dir(&child);
+                }
+                return Err(error);
+            }
+            if let Err(error) = fs::write(child.join("cgroup.freeze"), "1") {
+                let _ = fs::write(parent.join("cgroup.procs"), pid.to_string());
+                if created {
+                    let _ = fs::remove_dir(&child);
+                }
+                return Err(error);
+            }
             return Ok(());
         }
 
@@ -251,64 +334,148 @@ impl ProcCgroupProcessControl {
         self.helper.set_suspended(pid, suspend)
     }
 
-    fn set_suspended(&self, pid: u32, suspend: bool) -> bool {
+    fn suspend_one(&self, pid: u32) -> Option<FreezeMethod> {
         if !self.process_exists(pid) {
-            return false;
+            return None;
         }
-
         let ptraced = self.is_ptraced(pid);
-        if self.cgroup_v2_available() {
-            if let Some(cgroup_path) = self.cgroup_path(pid) {
-                let should_use_cgroup = ptraced
-                    || is_safe_app_cgroup(&cgroup_path)
-                    || is_smu_freeze_cgroup(&cgroup_path);
-                if should_use_cgroup {
-                    match Self::cgroup_operation(&cgroup_path, pid, suspend) {
-                        Ok(()) => return true,
-                        Err(error) => {
-                            let raw_error = error.raw_os_error().unwrap_or_default();
-                            let helper_eligible = ptraced || is_smu_freeze_cgroup(&cgroup_path);
-                            if should_try_helper(raw_error, helper_eligible)
-                                && self.try_helper(pid, suspend)
-                            {
-                                return true;
-                            }
-                            if ptraced && suspend {
-                                return false;
-                            }
+        if self.cgroup_v2_available()
+            && let Some(cgroup_path) = self.cgroup_path(pid)
+        {
+            let in_freezer = is_smu_freeze_cgroup(&cgroup_path, pid);
+            if in_freezer || ptraced || is_safe_app_cgroup(&cgroup_path) {
+                match Self::cgroup_operation(&cgroup_path, pid, true) {
+                    Ok(()) => return Some(FreezeMethod::Cgroup),
+                    Err(error) => {
+                        let raw_error = error.raw_os_error().unwrap_or_default();
+                        if should_try_helper(raw_error, ptraced || in_freezer)
+                            && self.try_helper(pid, true)
+                        {
+                            return Some(FreezeMethod::Cgroup);
+                        }
+                        if in_freezer || ptraced {
+                            return None;
                         }
                     }
                 }
             }
-        } else if ptraced && suspend {
-            return false;
         }
+        if ptraced {
+            return None;
+        }
+        self.signal_sender.send(pid, libc::SIGSTOP).ok().map(|()| FreezeMethod::Signal)
+    }
 
-        let mut tree = self.process_tree(pid);
-        if tree.is_empty() {
-            tree.push(pid);
-        }
-        if suspend {
-            tree.reverse();
-        }
-        let signal = if suspend { libc::SIGSTOP } else { libc::SIGCONT };
-        let mut any_success = false;
-        for target in tree {
-            if self.signal_sender.send(target, signal).is_ok() {
-                any_success = true;
+    fn resume_one(&self, member: FrozenMember) -> bool {
+        let pid = member.identity.pid;
+        match member.method {
+            FreezeMethod::Signal => match self.signal_sender.send(pid, libc::SIGCONT) {
+                Ok(()) => true,
+                Err(error) => error == libc::ESRCH,
+            },
+            FreezeMethod::Cgroup => {
+                let Some(path) = self.cgroup_path(pid) else {
+                    // Missing cgroup metadata is not proof that SIGCONT can release this task.
+                    return false;
+                };
+                if !is_smu_freeze_cgroup(&path, pid) {
+                    // The process was already moved out of our freezer.
+                    return true;
+                }
+                match Self::cgroup_operation(&path, pid, false) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        let raw_error = error.raw_os_error().unwrap_or_default();
+                        // A failed cgroup thaw must never fall back to SIGCONT.
+                        should_try_helper(raw_error, true) && self.try_helper(pid, false)
+                    }
+                }
             }
         }
-        any_success
+    }
+
+    /// Last-resort cleanup after all macro and script workers have stopped.
+    /// Returns root PIDs with members that could not be released.
+    #[must_use]
+    pub fn resume_all_tracked(&self) -> Vec<u32> {
+        let mut roots: Vec<u32> = lock(&self.frozen_trees).keys().copied().collect();
+        roots.sort_unstable();
+        for _ in 0..3 {
+            roots.retain(|&pid| !self.resume(pid));
+            if roots.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        roots
+    }
+
+    fn root_state(&self, pid: u32) -> FrozenTree {
+        Arc::clone(lock(&self.frozen_trees).entry(pid).or_default())
+    }
+
+    fn discard_empty_tree(&self, pid: u32, state: &FrozenTree) {
+        // Keep the entry while another operation has already acquired its Arc.
+        let mut trees = lock(&self.frozen_trees);
+        if Arc::strong_count(state) == 2 {
+            trees.remove(&pid);
+        }
     }
 }
 
 impl ProcessControl for ProcCgroupProcessControl {
     fn suspend(&self, pid: u32) -> bool {
-        self.set_suspended(pid, true)
+        if pid == 0 || pid == std::process::id() || !self.process_exists(pid) {
+            return false;
+        }
+        let state = self.root_state(pid);
+        let mut frozen = lock(&state);
+        if !frozen.is_empty() {
+            return true;
+        }
+        let tree = self.process_tree(pid);
+        if tree.contains(&std::process::id()) {
+            self.discard_empty_tree(pid, &state);
+            return false;
+        }
+        // Both signal and cgroup paths must cover the same tree. Record only members
+        // we actually froze so a reparented child can still be thawed later.
+        for target in tree.into_iter().rev() {
+            if let Ok(Some(identity)) = self.identity(target)
+                && let Some(method) = self.suspend_one(target)
+            {
+                frozen.push(FrozenMember { identity, method });
+            }
+        }
+        if frozen.is_empty() {
+            self.discard_empty_tree(pid, &state);
+            false
+        } else {
+            true
+        }
     }
 
     fn resume(&self, pid: u32) -> bool {
-        self.set_suspended(pid, false)
+        if pid == 0 || pid == std::process::id() {
+            return false;
+        }
+        let state = self.root_state(pid);
+        let mut frozen = lock(&state);
+        // Thaw parents before children, using the original set even if the process
+        // tree changed or its root exited. Do not signal a reused PID.
+        frozen.reverse();
+        frozen.retain(|&member| match self.identity(member.identity.pid) {
+            Ok(Some(current)) if current == member.identity => !self.resume_one(member),
+            Ok(_) => false,
+            Err(_) => true,
+        });
+        frozen.reverse();
+        if frozen.is_empty() {
+            self.discard_empty_tree(pid, &state);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -334,8 +501,9 @@ fn is_safe_app_cgroup(path: &Path) -> bool {
     text.contains("app-") || text.contains("snap.") || text.contains("/app.slice/")
 }
 
-fn is_smu_freeze_cgroup(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name == FREEZE_GROUP_NAME)
+fn is_smu_freeze_cgroup(path: &Path, pid: u32) -> bool {
+    path.file_name()
+        .is_some_and(|name| name == FREEZE_GROUP_NAME || name == freeze_group_name(pid).as_str())
 }
 
 const fn should_try_helper(raw_error: i32, helper_eligible: bool) -> bool {
@@ -347,18 +515,18 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[derive(Debug, Default)]
     struct FakeSignalSender {
         existing: Mutex<Vec<u32>>,
         events: Mutex<Vec<(u32, i32)>>,
+        failures: Mutex<Vec<(u32, i32)>>,
     }
 
     impl FakeSignalSender {
         fn with_existing(pids: &[u32]) -> Self {
-            Self { existing: Mutex::new(pids.to_vec()), events: Mutex::new(Vec::new()) }
+            Self { existing: Mutex::new(pids.to_vec()), ..Self::default() }
         }
 
         fn events(&self) -> Vec<(u32, i32)> {
@@ -373,6 +541,9 @@ mod tests {
             }
             if signal != 0 {
                 self.events.lock().expect("signal event lock").push((pid, signal));
+            }
+            if lock(&self.failures).contains(&(pid, signal)) {
+                return Err(libc::EPERM);
             }
             Ok(())
         }
@@ -422,8 +593,11 @@ mod tests {
         let process = proc_root.join(pid.to_string());
         fs::create_dir_all(&process).expect("fake process should be created");
         fs::write(process.join("comm"), format!("p{pid}\n")).expect("comm should be written");
-        fs::write(process.join("stat"), format!("{pid} (p{pid}) S {parent} 0 0 0\n"))
-            .expect("stat should be written");
+        fs::write(
+            process.join("stat"),
+            format!("{pid} (p{pid}) S {parent} {} 123\n", "0 ".repeat(17).trim_end()),
+        )
+        .expect("stat should be written");
         fs::write(process.join("status"), format!("TracerPid:\t{tracer}\n"))
             .expect("status should be written");
         fs::write(process.join("cgroup"), format!("0::/{cgroup}\n"))
@@ -441,6 +615,7 @@ mod tests {
             signal_sender: sender,
             helper: Arc::new(FakeHelper::default()),
             authorization: Arc::new(FakeAuthorization(false)),
+            frozen_trees: Mutex::default(),
         }
     }
 
@@ -515,7 +690,7 @@ mod tests {
         let control = control_with_signals(&proc_root, &cgroup_root, sender.clone());
 
         assert!(control.suspend(20));
-        let child = current.join(FREEZE_GROUP_NAME);
+        let child = current.join(freeze_group_name(20));
         assert_eq!(
             fs::read_to_string(child.join("cgroup.procs")).expect("child procs should exist"),
             "20"
@@ -526,7 +701,7 @@ mod tests {
         );
         assert!(sender.events().is_empty());
 
-        fs::write(proc_root.join("20/cgroup"), "0::/user.slice/app-test.scope/smu_freeze\n")
+        fs::write(proc_root.join("20/cgroup"), "0::/user.slice/app-test.scope/smu_freeze-20\n")
             .expect("fake moved cgroup should be updated");
         assert!(control.resume(20));
         assert_eq!(
@@ -539,6 +714,128 @@ mod tests {
         );
         assert!(sender.events().is_empty());
         fs::remove_dir_all(root).expect("fixture should be removable");
+    }
+
+    #[test]
+    fn resume_uses_original_tree_and_retries_failed_children_even_after_parent_exits() {
+        let (root, proc_root, cgroup_root) = temp_roots("reparent");
+        write_proc(&proc_root, 10, 1, 0, "plain.scope");
+        write_proc(&proc_root, 11, 10, 0, "plain.scope");
+        write_proc(&proc_root, 12, 10, 0, "plain.scope");
+        let sender = Arc::new(FakeSignalSender::with_existing(&[10, 11, 12]));
+        let control = control_with_signals(&proc_root, &cgroup_root, sender.clone());
+        assert!(control.suspend(10));
+        fs::remove_dir_all(proc_root.join("10")).expect("root process exits");
+        write_proc(&proc_root, 11, 1, 0, "plain.scope");
+        write_proc(&proc_root, 12, 1, 0, "plain.scope");
+        lock(&sender.events).clear();
+        lock(&sender.failures).push((11, libc::SIGCONT));
+        assert!(!control.resume(10));
+        assert_eq!(sender.events(), [(11, libc::SIGCONT), (12, libc::SIGCONT)]);
+        lock(&sender.events).clear();
+        lock(&sender.failures).clear();
+        assert!(control.resume(10));
+        assert_eq!(sender.events(), [(11, libc::SIGCONT)]);
+        fs::remove_dir_all(root).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn shutdown_cleanup_releases_all_tracked_roots() {
+        let (root, proc_root, cgroup_root) = temp_roots("shutdown");
+        write_proc(&proc_root, 10, 1, 0, "plain.scope");
+        write_proc(&proc_root, 20, 1, 0, "plain.scope");
+        let sender = Arc::new(FakeSignalSender::with_existing(&[10, 20]));
+        let control = control_with_signals(&proc_root, &cgroup_root, sender.clone());
+        assert!(control.suspend(10));
+        assert!(control.suspend(20));
+        lock(&sender.events).clear();
+        assert!(control.resume_all_tracked().is_empty());
+        assert_eq!(sender.events(), [(10, libc::SIGCONT), (20, libc::SIGCONT)]);
+        assert!(lock(&control.frozen_trees).is_empty());
+        fs::remove_dir_all(root).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn reused_pid_is_not_resumed() {
+        let (root, proc_root, cgroup_root) = temp_roots("reused");
+        write_proc(&proc_root, 10, 1, 0, "plain.scope");
+        let sender = Arc::new(FakeSignalSender::with_existing(&[10]));
+        let control = control_with_signals(&proc_root, &cgroup_root, sender.clone());
+        assert!(control.suspend(10));
+        let stat = proc_root.join("10/stat");
+        let previous = fs::read_to_string(&stat).expect("stat");
+        fs::write(stat, previous.replace("123", "456")).expect("new generation");
+        lock(&sender.events).clear();
+        assert!(control.resume(10));
+        assert!(sender.events().is_empty());
+        fs::remove_dir_all(root).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn cgroup_targets_in_same_scope_are_independent_and_tree_children_are_included() {
+        let (root, proc_root, cgroup_root) = temp_roots("isolated");
+        fs::write(cgroup_root.join("cgroup.controllers"), "cpu").expect("marker");
+        let current = cgroup_root.join("app-test.scope");
+        fs::create_dir_all(&current).expect("scope");
+        for (pid, parent) in [(20, 1), (21, 20), (30, 1)] {
+            write_proc(&proc_root, pid, parent, 0, "app-test.scope");
+        }
+        let sender = Arc::new(FakeSignalSender::with_existing(&[20, 21, 30]));
+        let control = control_with_signals(&proc_root, &cgroup_root, sender.clone());
+        assert!(control.suspend(20));
+        assert!(control.suspend(30));
+        for pid in [20, 21, 30] {
+            let group = freeze_group_name(pid);
+            assert_eq!(
+                fs::read_to_string(current.join(&group).join("cgroup.freeze")).expect("freeze"),
+                "1"
+            );
+            fs::write(
+                proc_root.join(format!("{pid}/cgroup")),
+                format!("0::/app-test.scope/{group}\n"),
+            )
+            .expect("migration");
+        }
+        assert!(control.resume(20));
+        for pid in [20, 21] {
+            assert_eq!(
+                fs::read_to_string(current.join(freeze_group_name(pid)).join("cgroup.freeze"))
+                    .expect("thaw"),
+                "0"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(current.join(freeze_group_name(30)).join("cgroup.freeze"))
+                .expect("untouched"),
+            "1"
+        );
+        assert!(control.resume(30));
+        assert!(sender.events().is_empty());
+        fs::remove_dir_all(root).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn cgroup_thaw_failure_does_not_fall_back_to_sigcont() {
+        let (root, proc_root, cgroup_root) = temp_roots("thaw-failure");
+        fs::write(cgroup_root.join("cgroup.controllers"), "cpu").expect("marker");
+        let current = cgroup_root.join("app-test.scope");
+        fs::create_dir_all(&current).expect("scope");
+        write_proc(&proc_root, 20, 1, 0, "app-test.scope");
+        let sender = Arc::new(FakeSignalSender::with_existing(&[20]));
+        let control = control_with_signals(&proc_root, &cgroup_root, sender.clone());
+        assert!(control.suspend(20));
+        fs::write(proc_root.join("20/cgroup"), "0::/app-test.scope/smu_freeze-20\n")
+            .expect("migration");
+        let freeze = current.join(freeze_group_name(20)).join("cgroup.freeze");
+        fs::remove_file(&freeze).expect("remove control file");
+        fs::create_dir(&freeze).expect("simulate write failure");
+        assert!(!control.resume(20));
+        assert!(sender.events().is_empty());
+        fs::remove_dir(&freeze).expect("restore control file");
+        fs::write(&freeze, "1").expect("restore freezer");
+        assert!(control.resume(20));
+        assert_eq!(fs::read_to_string(freeze).expect("thaw"), "0");
+        fs::remove_dir_all(root).expect("fixture cleanup");
     }
 
     #[test]
@@ -567,9 +864,10 @@ mod tests {
         assert!(is_safe_app_cgroup(Path::new("/sys/fs/cgroup/snap.foo.scope")));
         assert!(is_safe_app_cgroup(Path::new("/sys/fs/cgroup/app.slice/game")));
         assert!(!is_safe_app_cgroup(Path::new("/sys/fs/cgroup/user.slice/plain.scope")));
-        assert!(is_smu_freeze_cgroup(Path::new(
-            "/sys/fs/cgroup/user.slice/app-foo.scope/smu_freeze"
-        )));
+        assert!(is_smu_freeze_cgroup(
+            Path::new("/sys/fs/cgroup/user.slice/app-foo.scope/smu_freeze"),
+            20
+        ));
     }
 
     #[test]

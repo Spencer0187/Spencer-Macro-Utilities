@@ -987,6 +987,33 @@ magic constants. Pixel parity is the requirement, not preservation of the old im
   PID selection, and Sober defaults remain unchanged. Regression fixtures cover multiple Player
   instances, renamed guest comm fields, and non-Player processes.
 
+## December 7 process suspension reliability
+
+- Live Quadra verification: the Rosemary selector identifies the Player host only. Five
+  100 ms suspend/resume cycles before and five after the reliability changes confirmed
+  kernel stop/resume states while server, launchd, crash handler, opend and menu bar
+  hosts remained running. A verified Rosemary Player is treated as a single process;
+  its threads belong to that host, not its unrelated guest subprocesses.
+- Linux suspension retains the actual successfully stopped tree members, their procfs
+  start ticks, and the mechanism used (signal or freezer). Resuming a tree releases
+  recorded members even after reparenting, retries failed members, skips exited or
+  replaced PIDs, and does not signal the SMU process itself. The ordinary procfs start
+  tick check is not an atomic pidfd-based identity guarantee.
+- Each native freezer now uses `smu_freeze-PID`; the Go helper accepts the new
+  `freeze-isolated` command without widening its existing Sober-only authorization.
+  The legacy `freeze` command is retained for the C++ oracle. The Rust executable and
+  newly built helper must ship together. A failed cgroup thaw never silently falls
+  back to SIGCONT. A non-root delegated systemd scope was tested with two independent
+  roots and one descendant: each got its own freezer, thawing the first root released
+  its child but left the second frozen, and all returned to their original scope.
+  The privileged Sober-only path still requires an elevated live test.
+- The production Freeze controller and Lua freeze API retain failed resumes rather
+  than discarding the entire frozen set; the controller retries pending releases
+  without re-entering the auto-resuspend loop. Shutdown retries tracked trees after
+  macro/script workers exit. The original C++ partial-success oracle remains unchanged
+  for characterization. Windows/macOS treat confirmed process exit as release; native
+  process-control execution there still requires validation.
+
 ## Release cutover readiness
 
 Application-code parity is complete enough that the remaining work is release promotion rather than another

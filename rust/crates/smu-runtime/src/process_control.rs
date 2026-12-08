@@ -1,6 +1,6 @@
 //! Freeze process-control compatibility semantics.
 //!
-//! This layer intentionally preserves the current C++ partial-success and refresh/retry rules.
+//! The traced oracle preserves C++ behavior; live cleanup retains unsuccessful resumes.
 
 use crate::trace::{LaneId, TraceRecorder};
 
@@ -44,8 +44,8 @@ where
     )
 }
 
-/// Production form of [`execute_target_suspend_request`] that keeps the characterized state machine
-/// without requiring a trace recorder in the live controller.
+/// Live process-control state machine. Keep only successfully suspended targets, and retain
+/// failed resumes for retry rather than reproducing the legacy C++ cleanup bug.
 #[must_use]
 pub fn execute_target_suspend_request_untraced<RefreshFn, SetPidSuspendedFn>(
     state: &mut TargetSuspendState,
@@ -57,14 +57,47 @@ where
     RefreshFn: FnMut() -> Vec<u32>,
     SetPidSuspendedFn: FnMut(u32, bool) -> bool,
 {
-    let mut observer = NoopSuspendObserver;
-    execute_target_suspend_request_with_observer(
-        state,
-        suspended,
-        refresh,
-        set_pid_suspended,
-        &mut observer,
-    )
+    let mut refresh = refresh;
+    let mut set_pid_suspended = set_pid_suspended;
+    let mut outcome = TargetSuspendOutcome::default();
+    if !suspended {
+        // Do not lose a process merely because another process resumed successfully.
+        state.frozen_pids.retain(|&pid| {
+            let success = set_pid_suspended(pid, false);
+            outcome.any_success |= success;
+            !success
+        });
+        outcome.warning = !state.frozen_pids.is_empty();
+        state.freeze_suspended = outcome.warning;
+        return outcome;
+    }
+
+    if state.target_pids.is_empty() {
+        state.target_pids = refresh();
+    }
+    let initial = state.target_pids.clone();
+    let mut attempt = |pids: &[u32]| {
+        let mut any_success = false;
+        for &pid in pids {
+            let success = set_pid_suspended(pid, true);
+            any_success |= success;
+            if success && !state.frozen_pids.contains(&pid) {
+                state.frozen_pids.push(pid);
+            }
+        }
+        any_success
+    };
+    outcome.any_success = attempt(&initial);
+    if !outcome.any_success && !initial.is_empty() {
+        state.target_pids = refresh();
+        if state.target_pids != initial {
+            outcome.any_success = attempt(&state.target_pids);
+        }
+    }
+    state.freeze_suspended = !state.frozen_pids.is_empty();
+    outcome.reset_freeze_start = outcome.any_success;
+    outcome.warning = !outcome.any_success && !initial.is_empty();
+    outcome
 }
 
 trait TargetSuspendObserver {
@@ -85,13 +118,6 @@ impl TargetSuspendObserver for TraceSuspendObserver<'_> {
     fn attempted(&mut self, pid: u32, suspended: bool, success: bool) {
         self.trace.process_suspend_attempt(self.lane, pid, suspended, success);
     }
-}
-
-struct NoopSuspendObserver;
-
-impl TargetSuspendObserver for NoopSuspendObserver {
-    fn refreshed(&mut self, _pids: &[u32]) {}
-    fn attempted(&mut self, _pid: u32, _suspended: bool, _success: bool) {}
 }
 
 fn execute_target_suspend_request_with_observer<RefreshFn, SetPidSuspendedFn, Observer>(
@@ -214,6 +240,35 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn live_partial_resume_keeps_only_unreleased_targets() {
+        use super::execute_target_suspend_request_untraced as execute;
+        let mut state =
+            TargetSuspendState { target_pids: vec![10, 20, 30], ..TargetSuspendState::default() };
+        let _ = execute(&mut state, true, Vec::new, |pid, _| pid != 30);
+        assert_eq!(state.frozen_pids, [10, 20]);
+        let outcome = execute(&mut state, false, Vec::new, |pid, _| pid == 20);
+        assert!(outcome.any_success && outcome.warning);
+        assert_eq!(state.frozen_pids, [10]);
+        assert!(state.freeze_suspended);
+        let outcome = execute(&mut state, false, Vec::new, |pid, _| pid == 10);
+        assert!(outcome.any_success && !outcome.warning);
+        assert!(state.frozen_pids.is_empty());
+        assert!(!state.freeze_suspended);
+    }
+
+    #[test]
+    fn live_resuspend_does_not_forget_previous_unreleased_targets() {
+        use super::execute_target_suspend_request_untraced as execute;
+        let mut state = TargetSuspendState {
+            target_pids: vec![20],
+            frozen_pids: vec![10],
+            freeze_suspended: true,
+        };
+        let _ = execute(&mut state, true, Vec::new, |_, _| true);
+        assert_eq!(state.frozen_pids, [10, 20]);
     }
 
     #[test]

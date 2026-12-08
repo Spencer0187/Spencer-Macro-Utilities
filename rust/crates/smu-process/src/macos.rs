@@ -141,7 +141,10 @@ impl MacosProcessService {
             return false;
         }
         // SAFETY: kill receives a validated nonzero process identifier and a fixed POSIX signal.
-        unsafe { libc::kill(pid, signal) == 0 }
+        let result = unsafe { libc::kill(pid, signal) };
+        result == 0
+            || (signal == libc::SIGCONT
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
     }
 }
 

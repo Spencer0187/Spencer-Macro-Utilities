@@ -1238,7 +1238,7 @@ struct LinuxRuntimeServices {
     lag_switch_backend: Arc<LinuxLagSwitchBackend>,
     lag_switch_enabled: Arc<AtomicBool>,
     freeze_authorization: Arc<linux_freeze_authorization::FreezeHelperAuthorizationGate>,
-    _process_control: Arc<ProcCgroupProcessControl>,
+    process_control: Arc<ProcCgroupProcessControl>,
     process_status: ProcessStatusService,
     parity: LinuxParityOptions,
     _display_service: Arc<LinuxDisplayCapture>,
@@ -2537,7 +2537,7 @@ impl LinuxRuntimeServices {
             lag_switch_backend,
             lag_switch_enabled,
             freeze_authorization,
-            _process_control: platform.process_control,
+            process_control: platform.process_control,
             process_status,
             parity,
             _display_service: platform.display_service,
@@ -2886,6 +2886,8 @@ impl LinuxRuntimeServices {
     }
 
     fn shutdown(&self) {
+        // Release any worker waiting for an authorization dialog before joining it.
+        self.freeze_authorization.resolve(false);
         self.update_service.shutdown();
         if let Some(controller) = self.script_runtime_controller.as_ref() {
             controller.stop();
@@ -3822,6 +3824,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         linux_services.shutdown();
         script_app.shutdown();
+        let unresolved = linux_services.process_control.resume_all_tracked();
+        if !unresolved.is_empty() {
+            eprintln!("Unable to release all suspended process trees: {unresolved:?}");
+        }
     }
     #[cfg(target_os = "windows")]
     shutdown_portable_services(

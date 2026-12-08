@@ -9,7 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT},
+    Foundation::{
+        CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, HANDLE, HWND,
+        INVALID_HANDLE_VALUE, LPARAM, RECT, STATUS_PROCESS_IS_TERMINATING,
+    },
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -356,16 +359,22 @@ impl ProcessControl for WindowsProcessBackend {
     }
 
     fn resume(&self, pid: u32) -> bool {
+        if pid == 0 || pid == std::process::id() {
+            return false;
+        }
         let Some(function) = resume_process_fn() else {
             return false;
         };
         let Some(process) =
             open_process(pid, PROCESS_SUSPEND_RESUME | PROCESS_QUERY_LIMITED_INFORMATION)
         else {
-            return false;
+            // SAFETY: GetLastError reads the calling thread's failed OpenProcess result.
+            return unsafe { GetLastError() } == ERROR_INVALID_PARAMETER;
         };
-        // SAFETY: `process` is a live process handle and the loaded function has the matching ABI.
-        unsafe { function(process.0) >= 0 }
+        // SAFETY: the process handle is live and the loaded function has the matching ABI.
+        let status = unsafe { function(process.0) };
+        // STATUS_PROCESS_IS_TERMINATING means there is no suspended process to release.
+        status >= 0 || status == STATUS_PROCESS_IS_TERMINATING
     }
 }
 

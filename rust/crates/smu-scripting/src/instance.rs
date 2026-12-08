@@ -584,12 +584,18 @@ impl LuaScriptInstance {
         self.execution_context.release_all_managed_hotkeys(self.services.input.as_ref());
         self.input_callbacks.clear_callbacks(&self.vm);
         self.roblox_log_context.clear_callbacks(&self.vm);
-        set_freeze(
-            false,
-            &self.process_context,
-            self.services.process_discovery.as_ref(),
-            self.services.process_control.as_ref(),
-        );
+        for _ in 0..3 {
+            set_freeze(
+                false,
+                &self.process_context,
+                self.services.process_discovery.as_ref(),
+                self.services.process_control.as_ref(),
+            );
+            if self.process_context.frozen_pids().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         self.release_lag_switch_controls();
         self.execution_context.set_mode(ScriptExecutionMode::Normal);
         self.diagnostics.running = false;

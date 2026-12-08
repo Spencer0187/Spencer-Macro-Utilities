@@ -165,7 +165,21 @@ func (h *helper) validateTarget(pid int) error {
 	return nil
 }
 
-func (h *helper) freeze(pid int) error {
+// Keep the original protocol for the C++ oracle; Rust requests a separate
+// group per PID so thawing one target cannot thaw another.
+func freezeGroupName(pid int, isolated bool) string {
+	if isolated {
+		return fmt.Sprintf("smu_freeze-%d", pid)
+	}
+	return "smu_freeze"
+}
+
+func isFreezeGroup(path string, pid int) bool {
+	name := filepath.Base(path)
+	return name == freezeGroupName(pid, false) || name == freezeGroupName(pid, true)
+}
+
+func (h *helper) freeze(pid int, isolated bool) error {
 	if err := h.validateTarget(pid); err != nil {
 		return err
 	}
@@ -177,13 +191,31 @@ func (h *helper) freeze(pid int) error {
 	if err != nil {
 		return err
 	}
-	if filepath.Base(current) == "smu_freeze" {
+	if isFreezeGroup(current, pid) {
+		if err := writeControl(filepath.Join(current, "cgroup.freeze"), "1"); err != nil {
+			return err
+		}
 		h.frozenParents[pid] = filepath.Dir(current)
-		return writeControl(filepath.Join(current, "cgroup.freeze"), "1")
+		return nil
 	}
-	child := filepath.Join(current, "smu_freeze")
-	if err := os.Mkdir(child, 0755); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("create freeze cgroup: %w", err)
+	child := filepath.Join(current, freezeGroupName(pid, isolated))
+	mkdirErr := os.Mkdir(child, 0755)
+	if mkdirErr != nil && !errors.Is(mkdirErr, os.ErrExist) {
+		return fmt.Errorf("create freeze cgroup: %w", mkdirErr)
+	}
+	if isolated && errors.Is(mkdirErr, os.ErrExist) {
+		members, err := os.ReadFile(filepath.Join(child, "cgroup.procs"))
+		if err != nil {
+			return err
+		}
+		for _, member := range strings.Fields(string(members)) {
+			if member != strconv.Itoa(pid) {
+				return errors.New("freezer contains another process")
+			}
+		}
+		if err := writeControl(filepath.Join(child, "cgroup.freeze"), "0"); err != nil {
+			return err
+		}
 	}
 	if err := writeControl(filepath.Join(child, "cgroup.procs"), strconv.Itoa(pid)); err != nil {
 		_ = os.Remove(child)
@@ -210,7 +242,7 @@ func (h *helper) thaw(pid int) error {
 	if err != nil {
 		return err
 	}
-	if filepath.Base(current) != "smu_freeze" {
+	if !isFreezeGroup(current, pid) {
 		delete(h.frozenParents, pid)
 		return errors.New("target is not in SMU freeze cgroup")
 	}
@@ -262,7 +294,7 @@ func (h *helper) handle(conn *net.UnixConn) bool {
 			_, _ = io.WriteString(conn, "PONG\n")
 			return true
 		}
-	case "freeze":
+	case "freeze", "freeze-isolated":
 		if len(fields) != 3 {
 			result = errors.New("freeze requires PID and state")
 			break
@@ -273,7 +305,7 @@ func (h *helper) handle(conn *net.UnixConn) bool {
 			break
 		}
 		if fields[2] == "1" {
-			result = h.freeze(pid)
+			result = h.freeze(pid, fields[0] == "freeze-isolated")
 		} else if fields[2] == "0" {
 			result = h.thaw(pid)
 		} else {

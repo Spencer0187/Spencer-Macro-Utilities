@@ -51,6 +51,8 @@ impl Default for FreezeControllerSettings {
 #[derive(Debug)]
 struct ControllerState {
     was_pressed: bool,
+    resume_pending: bool,
+    resume_retry_at: Instant,
     suspend: TargetSuspendState,
     freeze_start: Instant,
     targets: crate::target_runtime::TargetProcessCache,
@@ -61,6 +63,8 @@ impl Default for ControllerState {
         let now = Instant::now();
         Self {
             was_pressed: false,
+            resume_pending: false,
+            resume_retry_at: now,
             suspend: TargetSuspendState::default(),
             freeze_start: now,
             targets: crate::target_runtime::TargetProcessCache::default(),
@@ -207,7 +211,13 @@ fn controller_loop(
 
     if state.suspend.freeze_suspended {
         let current = lock(settings).clone();
-        set_target_suspended(&current, discovery, control, &mut state, false);
+        for _ in 0..3 {
+            set_target_suspended(&current, discovery, control, &mut state, false);
+            if !state.suspend.freeze_suspended {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         suspended_flag.store(state.suspend.freeze_suspended, Ordering::Release);
     }
 }
@@ -218,7 +228,7 @@ fn freeze_event_wait_budget(
     settings: &FreezeControllerSettings,
     state: &ControllerState,
 ) -> Duration {
-    if !state.suspend.freeze_suspended {
+    if state.resume_pending || !state.suspend.freeze_suspended {
         return FOREGROUND_RECHECK_INTERVAL;
     }
     // Don't postpone auto-unfreeze to the next 25 ms foreground tick: wake at its
@@ -248,6 +258,13 @@ fn process_step(
     }
 
     let pressed = crate::runtime_input::hotkey_pressed(input, settings.hotkey);
+    if state.resume_pending {
+        if Instant::now() >= state.resume_retry_at {
+            set_target_suspended(settings, discovery, control, state, false);
+        }
+        state.was_pressed = pressed;
+        return;
+    }
     // Foreground eligibility can only affect a newly pressed/held hotkey. Both toggle
     // and hold modes ignore foreground when the physical key is released, so avoid
     // querying X11 in that state without changing any suspend/resume decisions.
@@ -273,10 +290,18 @@ fn process_step(
         set_target_suspended(settings, discovery, control, state, false);
     }
 
+    if state.resume_pending {
+        state.was_pressed = pressed;
+        return;
+    }
     if state.suspend.freeze_suspended
         && elapsed_ms(state.freeze_start) >= freeze_timeout_threshold_ms(settings.max_seconds)
     {
         set_target_suspended(settings, discovery, control, state, false);
+        if state.resume_pending {
+            state.was_pressed = pressed;
+            return;
+        }
         std::thread::sleep(Duration::from_millis(
             u64::try_from(settings.override_ms.max(0)).unwrap_or_default(),
         ));
@@ -318,6 +343,10 @@ fn set_target_suspended(
             if requested { control.suspend(pid) } else { control.resume(pid) }
         },
     );
+    state.resume_pending = !suspended && state.suspend.freeze_suspended;
+    if state.resume_pending {
+        state.resume_retry_at = Instant::now() + Duration::from_millis(100);
+    }
     if outcome.reset_freeze_start {
         state.freeze_start = Instant::now();
     }
