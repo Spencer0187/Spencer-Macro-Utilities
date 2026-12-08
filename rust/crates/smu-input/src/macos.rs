@@ -16,8 +16,8 @@ use objc2_core_graphics::{
 use smu_core::KeyCode;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -238,12 +238,45 @@ const fn modifier_down_for_flags_changed(key: KeyCode, flags: CGEventFlags) -> b
     }
 }
 
+/// Versioned wakeup shared by the event tap and hotkey controllers.
+#[derive(Debug, Default)]
+struct InputChanges {
+    sequence: AtomicU64,
+    mutex: Mutex<()>,
+    changed: Condvar,
+}
+
+impl InputChanges {
+    fn sequence(&self) -> u64 {
+        self.sequence.load(Ordering::Acquire)
+    }
+
+    fn signal(&self) {
+        // Use the waiter's mutex when advancing the sequence so an event
+        // arriving between the predicate check and sleep cannot be lost.
+        let guard = self.mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.sequence.fetch_add(1, Ordering::Release);
+        drop(guard);
+        self.changed.notify_all();
+    }
+
+    fn wait(&self, since: u64, max_wait: Duration) {
+        if self.sequence() != since {
+            return;
+        }
+        let guard = self.mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _result =
+            self.changed.wait_timeout_while(guard, max_wait, |()| self.sequence() == since);
+    }
+}
+
 #[derive(Debug)]
 struct MacosInputStateShared {
     running: AtomicBool,
     read_initialized: AtomicBool,
     key_states: [AtomicBool; 258],
     pending_transient: AtomicU32,
+    changes: InputChanges,
 }
 
 impl Default for MacosInputStateShared {
@@ -253,6 +286,7 @@ impl Default for MacosInputStateShared {
             read_initialized: AtomicBool::new(false),
             key_states: std::array::from_fn(|_| AtomicBool::new(false)),
             pending_transient: AtomicU32::new(KeyCode::NONE.raw()),
+            changes: InputChanges::default(),
         }
     }
 }
@@ -263,14 +297,17 @@ impl MacosInputStateShared {
             state.store(false, Ordering::Relaxed);
         }
         self.pending_transient.store(KeyCode::NONE.raw(), Ordering::Release);
+        self.changes.signal();
     }
 
     fn set_key_state(&self, key: KeyCode, down: bool) {
         let Ok(index) = usize::try_from(key.raw()) else {
             return;
         };
-        if let Some(state) = self.key_states.get(index) {
-            state.store(down, Ordering::Release);
+        if let Some(state) = self.key_states.get(index)
+            && state.swap(down, Ordering::AcqRel) != down
+        {
+            self.changes.signal();
         }
     }
 
@@ -328,6 +365,7 @@ impl MacosInputStateShared {
                     let key =
                         if delta > 0 { KeyCode::MOUSE_WHEEL_UP } else { KeyCode::MOUSE_WHEEL_DOWN };
                     self.pending_transient.store(key.raw(), Ordering::Release);
+                    self.changes.signal();
                 }
             }
             _ => {}
@@ -418,6 +456,7 @@ fn event_tap_run_loop(shared: &Arc<MacosInputStateShared>, started: &mpsc::SyncS
     }
 
     shared.read_initialized.store(false, Ordering::Release);
+    shared.changes.signal();
     run_loop.remove_source(Some(&source), common_mode);
     tap.invalidate();
 }
@@ -489,6 +528,7 @@ impl MacosInputState {
 
     pub fn shutdown(&self) {
         self.shared.running.store(false, Ordering::Release);
+        self.shared.changes.signal();
         if let Ok(mut thread_slot) = self.thread.lock()
             && let Some(thread) = thread_slot.take()
         {
@@ -519,6 +559,20 @@ impl KeyState for MacosInputState {
             return false;
         };
         self.shared.key_states.get(index).is_some_and(|state| state.load(Ordering::Acquire))
+    }
+
+    fn input_change_sequence(&self) -> Option<u64> {
+        self.is_initialized().then(|| self.shared.changes.sequence())
+    }
+
+    fn wait_for_input_change(&self, since: u64, max_wait: Duration) {
+        if self.is_initialized() {
+            self.shared.changes.wait(since, max_wait);
+        }
+    }
+
+    fn wake_input_waiters(&self) {
+        self.shared.changes.signal();
     }
 
     fn current_pressed_key(&self) -> Option<KeyCode> {
@@ -858,6 +912,18 @@ impl KeyState for MacosInputDevice {
         self.state.is_pressed(key)
     }
 
+    fn input_change_sequence(&self) -> Option<u64> {
+        self.state.input_change_sequence()
+    }
+
+    fn wait_for_input_change(&self, since: u64, max_wait: Duration) {
+        self.state.wait_for_input_change(since, max_wait);
+    }
+
+    fn wake_input_waiters(&self) {
+        self.state.wake_input_waiters();
+    }
+
     fn current_pressed_key(&self) -> Option<KeyCode> {
         self.state.current_pressed_key()
     }
@@ -910,5 +976,56 @@ impl InputInjector for MacosInputDevice {
 
     fn press_character(&self, character: u8, delay_ms: i32) -> bool {
         self.injector.press_character(character, delay_ms)
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn physical_edges_notify_but_repeated_state_does_not() {
+        let shared = MacosInputStateShared::default();
+        let key = KeyCode::new(126);
+        let initial = shared.changes.sequence();
+        shared.set_key_state(key, true);
+        assert_eq!(shared.changes.sequence(), initial + 1);
+        shared.set_key_state(key, true);
+        assert_eq!(shared.changes.sequence(), initial + 1);
+        shared.set_key_state(key, false);
+        assert_eq!(shared.changes.sequence(), initial + 2);
+        shared.clear();
+        assert_eq!(shared.changes.sequence(), initial + 3);
+    }
+
+    #[test]
+    fn notifier_handles_signal_before_wait_and_wakes_multiple_waiters() {
+        let changes = Arc::new(InputChanges::default());
+        let before = changes.sequence();
+        changes.signal();
+        let now = Instant::now();
+        changes.wait(before, Duration::from_secs(1));
+        assert!(now.elapsed() < Duration::from_millis(500));
+        let sequence = changes.sequence();
+        let barrier = Arc::new(std::sync::Barrier::new(5));
+        thread::scope(|scope| {
+            let (done, receiver) = mpsc::channel();
+            for _ in 0..4 {
+                let changes = Arc::clone(&changes);
+                let barrier = Arc::clone(&barrier);
+                let done = done.clone();
+                scope.spawn(move || {
+                    barrier.wait();
+                    changes.wait(sequence, Duration::from_secs(2));
+                    let _ = done.send(changes.sequence());
+                });
+            }
+            barrier.wait();
+            changes.signal();
+            for _ in 0..4 {
+                assert_eq!(receiver.recv_timeout(Duration::from_secs(1)), Ok(sequence + 1));
+            }
+        });
     }
 }

@@ -1090,6 +1090,37 @@ require separate instrumentation before attributing the tail latency. The
 temporary driver is not part of the project or release; its source and executable
 remain outside the repository.
 
+## December 7 macOS event-driven input scheduling
+
+An isolated ARM64 release benchmark instrumented the actual CoreGraphics
+event tap, Freeze controller, and process-control backend. Each of four modes
+completed 300 hold/release cycles against native Roblox Player. Timings below
+are median/P95 in milliseconds, with a synthetic F15 press or release and an
+8 ms dwell after each confirmed state. The benchmark was not shipped.
+
+| Mode | Suspend: post to tap | Suspend: tap to control | Suspend: total | Resume: total |
+| --- | ---: | ---: | ---: | ---: |
+| 2 ms polling | 0.510 / 3.624 | 0.616 / 2.361 | 1.140 / 7.318 | 1.288 / 8.443 |
+| Event-driven | 0.603 / 5.300 | 0.060 / 0.268 | 0.738 / 6.341 | 0.709 / 8.870 |
+| Elevated QoS | 0.578 / 5.029 | 1.688 / 2.112 | 2.350 / 6.936 | 2.425 / 9.235 |
+| Event-driven + elevated QoS | 0.565 / 4.060 | 0.022 / 0.051 | 0.772 / 10.108 | 0.862 / 10.134 |
+
+Retained the event-driven notifier at default thread priority: the physical
+state transition advances a sequence and broadcasts to condition-variable
+waiters, preserving the existing Linux-style hotkey-controller interface.
+Duplicate key state does not wake consumers; wheel events, teardown, and
+explicit settings changes still wake them. The sequence is sampled before
+reading hotkeys, preventing lost notifications across the read/wait boundary.
+Foreground and timeout rechecks retain their existing bounded waits.
+
+The median suspend controller delay fell 90.3% and total median fell 35.3%.
+The high-QoS variants were not retained: better controller wake latency did
+not consistently translate into better end-to-end latency. The post-to-tap
+stage is still variable; the control-to-kernel observation also includes
+scheduler delay of the sampling thread, so its tail cannot be attributed
+solely to the process-control syscall. These experiments used an instrumented
+isolated harness, not a timing guarantee for hardware input or the full UI.
+
 ## Release cutover readiness
 
 Application-code parity is complete enough that the remaining work is release promotion rather than another
