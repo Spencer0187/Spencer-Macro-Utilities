@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 
 pub const PARITY_CASE: &str = "critical-platform-error-user-reference";
 pub const PARITY_MESSAGE: &str = "Parity critical platform failure.";
+const SUPPORT_URL: &str = "https://discord.gg/roblox-glitching-community-998572881892094012";
 pub const SUPPORT_TEXT: &str =
     "Join the Discord for help: https://discord.gg/roblox-glitching-community-998572881892094012";
 
@@ -69,7 +70,15 @@ pub fn render(ui: &Ui, state: &mut CriticalModalState) {
     {
         let _wrap = ui.push_text_wrap_pos(ui.cursor_pos()[0] + 520.0);
         if let Some(message) = state.messages.front() {
+            let message = message.strip_suffix(SUPPORT_TEXT).unwrap_or(message).trim_end();
             ui.text(message);
+            ui.spacing();
+            if ui.text_link("Join the Discord for help") {
+                let _ = sdl3::url::open_url(SUPPORT_URL);
+            }
+            if ui.is_item_hovered() {
+                ui.tooltip_text(SUPPORT_URL);
+            }
         }
     }
     crate::parity::separator(ui);

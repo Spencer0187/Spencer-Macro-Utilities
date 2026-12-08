@@ -1278,7 +1278,6 @@ fn render_windows_admin_modal(ui: &Ui, state: &mut ShellState) -> Option<ShellAc
         .begin()?;
     ui.text_wrapped("WinDivert features require Administrator privileges.");
     ui.text_wrapped("This process involves:");
-    ui.bullet_text("Extracting SMCWinDivert.dll and WinDivert64.sys to the current folder.");
     ui.bullet_text("Restarting this application as Administrator.");
     crate::parity::separator(ui);
 

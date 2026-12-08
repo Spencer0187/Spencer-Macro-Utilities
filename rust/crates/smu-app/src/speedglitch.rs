@@ -5,6 +5,8 @@ use smu_core::Hotkey;
 use smu_profile::payload::PreservedProfilePayload;
 use std::ffi::CString;
 
+const REFERENCE_URL: &str = "https://www.youtube.com/watch?v=5rmeivUegHc";
+
 #[derive(Debug)]
 pub struct SpeedglitchUiState {
     pub enabled: bool,
@@ -213,10 +215,11 @@ pub fn render(
     ui.new_line();
     ui.text_wrapped("Enable shiftlock, press the keybind once, then jump and hold W. The macro should rotate you exactly 180 degrees. If the turn is off, fix your Roblox sensitivity and Cam-Fix settings first.");
     ui.text_wrapped("Reference video:");
-    let link = ui.push_style_color(StyleColor::Text, theme.accent_secondary);
+    let _link = ui.push_style_color(StyleColor::TextLink, theme.accent_secondary);
     ui.same_line();
-    ui.text_wrapped("https://www.youtube.com/watch?v=5rmeivUegHc");
-    drop(link);
+    if ui.text_link(REFERENCE_URL) {
+        let _ = sdl3::url::open_url(REFERENCE_URL);
+    }
 }
 
 fn cpp_atof_f32(value: &str) -> f32 {
