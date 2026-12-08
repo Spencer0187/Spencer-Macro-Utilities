@@ -109,11 +109,65 @@ fn plain_tree(path: &Path) -> Result<()> {
 }
 
 fn remove_owned(path: &Path) -> Result<()> {
-    if owned(path)? {
-        plain_tree(path)?;
-        fs::remove_dir_all(path).map_err(|e| io_error("Remove owned installation", e))?;
+    if !owned(path)? {
+        return Ok(());
+    }
+    plain_tree(path)?;
+    let marker = path.join(MARKER);
+    let marker_contents = fs::read(&marker).map_err(|e| io_error("Read installation marker", e))?;
+    // Keep the ownership marker until all other entries have been removed.
+    // Windows can reject deletion of an in-use DLL, driver or executable.
+    for entry in fs::read_dir(path).map_err(|e| io_error("Inspect installation", e))? {
+        let entry = entry.map_err(|e| io_error("Inspect entry", e))?;
+        if entry.file_name() == MARKER {
+            continue;
+        }
+        let result = if entry.file_type().map_err(|e| io_error("Inspect entry type", e))?.is_dir() {
+            fs::remove_dir_all(entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        };
+        result.map_err(|e| io_error("Remove owned installation entry", e))?;
+    }
+    fs::remove_file(&marker).map_err(|e| io_error("Remove installation marker", e))?;
+    if let Err(error) = fs::remove_dir(path) {
+        // A final directory deletion can also fail. Restore ownership without
+        // overwriting any file created in the meantime.
+        if let Ok(mut file) = OpenOptions::new().write(true).create_new(true).open(&marker) {
+            use std::io::Write;
+            let _ = file.write_all(&marker_contents);
+        }
+        return Err(io_error("Remove owned installation directory", error));
     }
     Ok(())
+}
+
+// Old launchers could delete the marker before failing to remove a locked
+// file. Never delete an unmarked directory; preserve it under a distinct
+// sibling name instead, so a fresh transaction can proceed.
+fn retire_scratch(path: &Path) -> Result<()> {
+    if !plain(path, true)? {
+        return Ok(());
+    }
+    if remove_owned(path).is_ok() {
+        return Ok(());
+    }
+    plain_tree(path)?;
+    let parent = path.parent().ok_or("Missing installation parent.")?;
+    let name = path.file_name().and_then(|name| name.to_str()).ok_or("Invalid scratch path.")?;
+    for index in 0..1000 {
+        let preserved = parent.join(format!("{name}.preserved-{index}"));
+        match fs::symlink_metadata(&preserved) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error("Inspect preserved backup path", error)),
+        }
+        // Windows rename does not replace an existing destination directory.
+        return fs::rename(path, &preserved).map_err(|error| {
+            format!("Could not preserve the previous installation at {}: {error}. Close SMU and restart Windows before retrying. No unrecognized files were deleted.", path.display())
+        });
+    }
+    Err("Too many preserved SMU installation directories.".to_owned())
 }
 
 fn exclusive(path: &Path, wait: Duration) -> Result<File> {
@@ -217,15 +271,17 @@ fn matches_payload(runtime: &Path, payload: &[u8]) -> Result<bool> {
 }
 
 fn recover(layout: &Layout) -> Result<()> {
-    if owned(&layout.backup)? {
-        if owned(&layout.root)? {
-            remove_owned(&layout.backup)?;
-        } else {
+    if plain(&layout.backup, true)? {
+        // Only a recognized backup can be restored as an installation.
+        if !owned(&layout.root)? && matches!(owned(&layout.backup), Ok(true)) {
+            plain_tree(&layout.backup)?;
             fs::rename(&layout.backup, &layout.root)
                 .map_err(|e| io_error("Restore previous installation", e))?;
+        } else {
+            retire_scratch(&layout.backup)?;
         }
     }
-    remove_owned(&layout.stage)
+    retire_scratch(&layout.stage)
 }
 
 fn stage(
@@ -321,8 +377,10 @@ fn ensure_runtime(
     version: WindowsFileVersion,
     signed: bool,
 ) -> Result<Decision> {
-    // Recovery must not move an installation used by a running app.
-    if plain(&layout.backup, true)? || plain(&layout.stage, true)? {
+    // Recover an interrupted activation before reading the installed version.
+    // If a current installation exists, cleanup can wait until we actually
+    // need to replace it, and must not prevent an ordinary relaunch.
+    if !owned(&layout.root)? && (plain(&layout.backup, true)? || plain(&layout.stage, true)?) {
         let _runtime = exclusive(&layout.runtime_lock, Duration::ZERO)?;
         recover(layout)?;
     }
@@ -333,6 +391,7 @@ fn ensure_runtime(
     let decision = decide(installed, version, intact);
     if !matches!(decision, Decision::Relaunch | Decision::Newer) {
         let runtime_guard = exclusive(&layout.runtime_lock, Duration::ZERO)?;
+        recover(layout)?;
         if let Err(error) = stage(layout, payload, launcher, version, signed) {
             let _ = remove_owned(&layout.stage);
             return Err(error);
@@ -340,7 +399,9 @@ fn ensure_runtime(
         activate(layout)?;
         // The new directory is now complete. If registration fails, a subsequent
         // run repairs registration without needing to rewrite the runtime.
-        remove_owned(&layout.backup)?;
+        // Activation has already succeeded. Failure to clean an old directory
+        // must not turn the successful installation into a fatal error.
+        let _ = retire_scratch(&layout.backup);
         drop(runtime_guard);
     }
     Ok(decision)
@@ -552,6 +613,8 @@ mod tests {
             );
             assert!(matches_payload(&layout.runtime, PAYLOAD).expect("verify upgraded runtime"));
         }
+        fs::create_dir(&layout.backup).expect("legacy orphan");
+        fs::write(layout.backup.join("WinDivert64.sys"), b"preserve").expect("orphan fixture");
         fs::write(layout.runtime.join("assets/LSANS.TTF"), b"damaged").expect("damage fixture");
         assert_eq!(
             ensure_runtime(&layout, PAYLOAD, &launcher, version, false).expect("repair"),
@@ -583,6 +646,35 @@ mod tests {
         remove_owned(&layout.root).expect("uninstall");
         assert!(!layout.root.exists());
         assert_eq!(fs::read(&profile).expect("settings"), b"existing settings");
+        fs::remove_dir_all(parent).expect("cleanup");
+    }
+
+    #[test]
+    fn failed_cleanup_keeps_marker_and_preserves_legacy_orphans() {
+        let parent =
+            std::env::temp_dir().join(format!("smu-launcher-cleanup-{}", std::process::id()));
+        fs::create_dir(&parent).expect("test root");
+        let layout = Layout::new(&parent);
+        fs::create_dir(&layout.backup).expect("backup");
+        let marker = layout.backup.join(MARKER);
+        fs::write(&marker, format!("{MAGIC}\n3.4.0\n")).expect("marker");
+        let locked = layout.backup.join("WinDivert64.sys");
+        fs::write(&locked, b"locked fixture").expect("fixture");
+        let handle =
+            OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&locked).expect("lock");
+        assert!(remove_owned(&layout.backup).is_err());
+        assert!(owned(&layout.backup).expect("ownership retained"));
+        drop(handle);
+
+        // Simulate the old launcher's partially deleted backup.
+        fs::remove_file(&marker).expect("legacy missing marker");
+        retire_scratch(&layout.backup).expect("preserve orphan");
+        assert!(!layout.backup.exists());
+        let saved = parent.join(".smu-install-backup.preserved-0");
+        assert_eq!(
+            fs::read(saved.join("WinDivert64.sys")).expect("preserved file"),
+            b"locked fixture"
+        );
         fs::remove_dir_all(parent).expect("cleanup");
     }
 
