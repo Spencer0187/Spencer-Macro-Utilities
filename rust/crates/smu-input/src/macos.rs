@@ -1,5 +1,6 @@
 //! Native macOS CoreGraphics input injection, physical input state, and active-layout text entry.
 
+use crate::state::InputChanges;
 use crate::{
     InputError, InputInjector, KeyState, MACOS_MOUSE_LEFT, MACOS_MOUSE_MIDDLE, MACOS_MOUSE_RIGHT,
     MACOS_MOUSE_X1, MACOS_MOUSE_X2, macos_key_code, macos_windows_key_code,
@@ -16,8 +17,8 @@ use objc2_core_graphics::{
 use smu_core::KeyCode;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -235,38 +236,6 @@ const fn modifier_down_for_flags_changed(key: KeyCode, flags: CGEventFlags) -> b
         KeyCode::LWIN | KeyCode::RWIN => flags.contains(CGEventFlags::MaskCommand),
         KeyCode::CAPITAL => flags.contains(CGEventFlags::MaskAlphaShift),
         _ => false,
-    }
-}
-
-/// Versioned wakeup shared by the event tap and hotkey controllers.
-#[derive(Debug, Default)]
-struct InputChanges {
-    sequence: AtomicU64,
-    mutex: Mutex<()>,
-    changed: Condvar,
-}
-
-impl InputChanges {
-    fn sequence(&self) -> u64 {
-        self.sequence.load(Ordering::Acquire)
-    }
-
-    fn signal(&self) {
-        // Use the waiter's mutex when advancing the sequence so an event
-        // arriving between the predicate check and sleep cannot be lost.
-        let guard = self.mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.sequence.fetch_add(1, Ordering::Release);
-        drop(guard);
-        self.changed.notify_all();
-    }
-
-    fn wait(&self, since: u64, max_wait: Duration) {
-        if self.sequence() != since {
-            return;
-        }
-        let guard = self.mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _result =
-            self.changed.wait_timeout_while(guard, max_wait, |()| self.sequence() == since);
     }
 }
 

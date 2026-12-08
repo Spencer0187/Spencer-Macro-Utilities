@@ -1,6 +1,11 @@
 //! Physical key-state and hotkey matching.
 
 use smu_core::{Hotkey, KeyCode};
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use std::sync::{
+    Condvar, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 /// Read-only physical key state. Wheel directions remain transient and are not represented here.
@@ -15,7 +20,7 @@ pub trait KeyState: Send + Sync {
         None
     }
 
-    // Linux evdev can notify hotkey controllers instead of requiring periodic key reads.
+    // Native event readers can notify hotkey controllers instead of requiring periodic key reads.
     // Sample this sequence BEFORE evaluating the hotkey so no events can be lost before waiting.
     fn input_change_sequence(&self) -> Option<u64> {
         None
@@ -131,5 +136,39 @@ mod tests {
             Hotkey::new(KeyCode::LCONTROL.raw()),
             HotkeyMatch::Strict
         ));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+/// Versioned wakeup shared by the event tap and hotkey controllers.
+#[derive(Debug, Default)]
+pub(crate) struct InputChanges {
+    sequence: AtomicU64,
+    mutex: Mutex<()>,
+    changed: Condvar,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+impl InputChanges {
+    pub(crate) fn sequence(&self) -> u64 {
+        self.sequence.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn signal(&self) {
+        // Use the waiter's mutex when advancing the sequence so an event
+        // arriving between the predicate check and sleep cannot be lost.
+        let guard = self.mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.sequence.fetch_add(1, Ordering::Release);
+        drop(guard);
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn wait(&self, since: u64, max_wait: Duration) {
+        if self.sequence() != since {
+            return;
+        }
+        let guard = self.mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _result =
+            self.changed.wait_timeout_while(guard, max_wait, |()| self.sequence() == since);
     }
 }

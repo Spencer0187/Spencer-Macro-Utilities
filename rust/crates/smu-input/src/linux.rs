@@ -16,8 +16,8 @@ use std::collections::BTreeSet;
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
@@ -55,29 +55,16 @@ struct SharedInputState {
     running: AtomicBool,
     key_states: [AtomicBool; KEY_STATE_COUNT],
     pending_binding_input: AtomicU32,
-    change_sequence: AtomicU64,
-    change_mutex: Mutex<()>,
-    change_notify: Condvar,
+    changes: crate::state::InputChanges,
 }
 
 impl SharedInputState {
     fn signal_physical_change(&self) {
-        // Hold the same mutex as waiters while advancing the sequence, preventing lost wakeups.
-        let _guard = lock(&self.change_mutex);
-        self.change_sequence.fetch_add(1, Ordering::Release);
-        self.change_notify.notify_all();
+        self.changes.signal();
     }
 
     fn wait_for_change(&self, since: u64, max_wait: Duration) {
-        if self.change_sequence.load(Ordering::Acquire) != since {
-            return;
-        }
-        let guard = lock(&self.change_mutex);
-        if self.change_sequence.load(Ordering::Acquire) == since {
-            let _ = self.change_notify.wait_timeout_while(guard, max_wait, |()| {
-                self.change_sequence.load(Ordering::Acquire) == since
-            });
-        }
+        self.changes.wait(since, max_wait);
     }
 }
 
@@ -87,9 +74,7 @@ impl Default for SharedInputState {
             running: AtomicBool::new(false),
             key_states: std::array::from_fn(|_| AtomicBool::new(false)),
             pending_binding_input: AtomicU32::new(KeyCode::NONE.raw()),
-            change_sequence: AtomicU64::new(0),
-            change_mutex: Mutex::new(()),
-            change_notify: Condvar::new(),
+            changes: crate::state::InputChanges::default(),
         }
     }
 }
@@ -273,7 +258,7 @@ impl KeyState for EvdevUinputInputDevice {
     }
 
     fn input_change_sequence(&self) -> Option<u64> {
-        self.is_initialized().then(|| self.shared.change_sequence.load(Ordering::Acquire))
+        self.is_initialized().then(|| self.shared.changes.sequence())
     }
 
     fn wait_for_input_change(&self, since: u64, max_wait: Duration) {
@@ -1070,7 +1055,7 @@ mod tests {
     fn key_change_notifier_wakes_waiters_without_missing_early_events() {
         use std::sync::mpsc;
         let shared = Arc::new(SharedInputState::default());
-        let initial = shared.change_sequence.load(Ordering::Acquire);
+        let initial = shared.changes.sequence();
         let (ready_tx, ready_rx) = mpsc::channel();
         let worker_state = Arc::clone(&shared);
         let worker = std::thread::spawn(move || {
@@ -1083,12 +1068,12 @@ mod tests {
         set_key_state_from_evdev(&shared, EvKeyCode::KEY_A.0, true);
         let elapsed = worker.join().expect("waiter joined");
         assert!(elapsed < Duration::from_millis(200), "physical key wake should be immediate");
-        assert_eq!(shared.change_sequence.load(Ordering::Acquire), initial + 1);
+        assert_eq!(shared.changes.sequence(), initial + 1);
         // Autorepeat or duplicate states must not generate unnecessary wakeups.
         set_key_state_from_evdev(&shared, EvKeyCode::KEY_A.0, true);
-        assert_eq!(shared.change_sequence.load(Ordering::Acquire), initial + 1);
+        assert_eq!(shared.changes.sequence(), initial + 1);
         set_key_state_from_evdev(&shared, EvKeyCode::KEY_A.0, false);
-        assert_eq!(shared.change_sequence.load(Ordering::Acquire), initial + 2);
+        assert_eq!(shared.changes.sequence(), initial + 2);
         // An event before wait_for_change is also visible via the serial.
         shared.wait_for_change(initial, Duration::from_secs(1));
     }

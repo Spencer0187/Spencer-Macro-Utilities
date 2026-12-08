@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-const CONTROLLER_POLL_INTERVAL: Duration = Duration::from_millis(2);
 pub const DEFAULT_LAUGH_CLIP_HOTKEY: Hotkey = Hotkey::new(0x76);
 
 #[allow(clippy::struct_excessive_bools)]
@@ -56,6 +55,7 @@ impl Default for LaughClipControllerSettings {
 }
 
 pub struct LaughClipController {
+    input: Arc<dyn InputDevice>,
     running: Arc<AtomicBool>,
     settings: Arc<Mutex<LaughClipControllerSettings>>,
     active: Arc<AtomicBool>,
@@ -88,6 +88,7 @@ impl LaughClipController {
         foreground: Arc<dyn ProcessForeground>,
         initial_settings: LaughClipControllerSettings,
     ) -> Self {
+        let controller_input_lease = Arc::clone(&input);
         let running = Arc::new(AtomicBool::new(true));
         let settings = Arc::new(Mutex::new(initial_settings));
         let active = Arc::new(AtomicBool::new(false));
@@ -106,7 +107,13 @@ impl LaughClipController {
                 );
             })
         };
-        Self { running, settings, active, controller: Mutex::new(Some(controller)) }
+        Self {
+            input: controller_input_lease,
+            running,
+            settings,
+            active,
+            controller: Mutex::new(Some(controller)),
+        }
     }
 
     pub fn update_settings(&self, settings: LaughClipControllerSettings) {
@@ -116,6 +123,7 @@ impl LaughClipController {
         }
         *current = settings;
         drop(current);
+        self.input.wake_input_waiters();
         // Wake an inactive controller immediately when the user enables or changes its module.
         if let Some(handle) = lock(&self.controller).as_ref() {
             handle.thread().unpark();
@@ -124,6 +132,7 @@ impl LaughClipController {
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::Release);
+        self.input.wake_input_waiters();
         let controller = lock(&self.controller).take();
         if let Some(controller) = controller {
             controller.thread().unpark();
@@ -150,6 +159,7 @@ fn controller_loop(
     let mut was_pressed = false;
     let mut workers = Vec::<JoinHandle<()>>::new();
     while running.load(Ordering::Acquire) {
+        let input_sequence = input.input_change_sequence();
         prune_finished_workers(&mut workers);
         let current = lock(settings).clone();
         targets.refresh_if_due(&current.process_selector, false, discovery.as_ref());
@@ -175,7 +185,11 @@ fn controller_loop(
             }));
         }
         if current.macro_enabled && current.section_enabled {
-            std::thread::sleep(CONTROLLER_POLL_INTERVAL);
+            crate::runtime_input::wait_for_hotkey(
+                input.as_ref(),
+                input_sequence,
+                crate::runtime_input::FOREGROUND_RECHECK,
+            );
         } else {
             // No hotkeys can fire while disabled. Avoid a 2 ms polling loop entirely.
             // update_settings unparks this thread immediately upon any settings change.

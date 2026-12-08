@@ -1,6 +1,6 @@
 //! Live Windows Anti-AFK controller.
 //!
-//! Timer decisions stay on a dedicated 2 ms controller lane while the characterized foreground/
+//! Timer decisions stay on an input-aware timer lane while the characterized foreground/
 //! click/key/restore sequence runs on one owned worker, matching the C++ runtime topology.
 
 use smu_core::Hotkey;
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const CONTROLLER_POLL_INTERVAL: Duration = Duration::from_millis(2);
+const TIMER_RECHECK: Duration = Duration::from_millis(100);
 const KEY_PRESS_MS: Duration = Duration::from_millis(20);
 const CENTER_CLICK_MS: Duration = Duration::from_millis(50);
 const CENTER_RESTORE_MS: Duration = Duration::from_millis(100);
@@ -68,6 +68,7 @@ impl Default for ControllerState {
 }
 
 pub struct AntiAfkController {
+    input: Arc<dyn InputDevice>,
     running: Arc<AtomicBool>,
     settings: Arc<Mutex<AntiAfkControllerSettings>>,
     controller: Mutex<Option<JoinHandle<()>>>,
@@ -99,6 +100,7 @@ impl AntiAfkController {
         foreground: Arc<dyn ProcessForeground>,
         initial_settings: AntiAfkControllerSettings,
     ) -> Self {
+        let input_lease = Arc::clone(&input);
         let running = Arc::new(AtomicBool::new(true));
         let settings = Arc::new(Mutex::new(initial_settings));
         let controller_running = Arc::clone(&running);
@@ -113,7 +115,7 @@ impl AntiAfkController {
                 &foreground,
             );
         });
-        Self { running, settings, controller: Mutex::new(Some(controller)) }
+        Self { input: input_lease, running, settings, controller: Mutex::new(Some(controller)) }
     }
 
     pub fn update_settings(&self, settings: AntiAfkControllerSettings) {
@@ -123,6 +125,7 @@ impl AntiAfkController {
         }
         *current = settings;
         drop(current);
+        self.input.wake_input_waiters();
         if let Some(controller) = lock(&self.controller).as_ref() {
             controller.thread().unpark();
         }
@@ -130,6 +133,7 @@ impl AntiAfkController {
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::Release);
+        self.input.wake_input_waiters();
         let controller = { lock(&self.controller).take() };
         if let Some(controller) = controller {
             controller.thread().unpark();
@@ -163,6 +167,14 @@ fn join_completed_action(state: &mut ControllerState, now: Instant) -> bool {
     false
 }
 
+fn wait_for_timer(input: &dyn InputDevice, sequence: Option<u64>) {
+    if let Some(sequence) = sequence {
+        input.wait_for_input_change(sequence, TIMER_RECHECK);
+    } else {
+        std::thread::sleep(TIMER_RECHECK);
+    }
+}
+
 fn controller_loop(
     running: &AtomicBool,
     settings: &Arc<Mutex<AntiAfkControllerSettings>>,
@@ -173,9 +185,10 @@ fn controller_loop(
 ) {
     let mut state = ControllerState::default();
     while running.load(Ordering::Acquire) {
+        let input_sequence = input.input_change_sequence();
         let now = Instant::now();
         if join_completed_action(&mut state, now) {
-            std::thread::sleep(CONTROLLER_POLL_INTERVAL);
+            wait_for_timer(input.as_ref(), input_sequence);
             continue;
         }
 
@@ -211,12 +224,12 @@ fn controller_loop(
         }
         if !timer.due {
             // The Anti-AFK timer is measured in minutes, not 2 ms hotkey intervals.
-            std::thread::sleep(Duration::from_millis(100));
+            wait_for_timer(input.as_ref(), input_sequence);
             continue;
         }
         if !current.afk_key.is_bound() {
             state.last_activity = now;
-            std::thread::sleep(CONTROLLER_POLL_INTERVAL);
+            wait_for_timer(input.as_ref(), input_sequence);
             continue;
         }
 
@@ -236,8 +249,9 @@ fn controller_loop(
                 afk_key,
                 target_foreground,
             );
+            worker_input.wake_input_waiters();
         }));
-        std::thread::sleep(CONTROLLER_POLL_INTERVAL);
+        wait_for_timer(input.as_ref(), input_sequence);
     }
 
     if let Some(worker) = state.action_worker.take() {

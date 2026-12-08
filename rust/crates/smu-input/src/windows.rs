@@ -1,3 +1,4 @@
+use crate::state::InputChanges;
 use crate::{
     InputError, InputInjector, KeyState, windows_is_extended_virtual_key,
     windows_is_mouse_button_virtual_key, windows_modifier_scan_code,
@@ -33,8 +34,9 @@ use windows_sys::Win32::{
             MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SM_CXVIRTUALSCREEN,
             SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos,
             SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
-            WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
-            XBUTTON1, XBUTTON2,
+            WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+            WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+            WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
         },
     },
 };
@@ -54,6 +56,38 @@ static KEYBOARD_HOOK_HANDLE: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(std::
 static KEYBOARD_HOOK_READY: AtomicBool = AtomicBool::new(false);
 static REAL_KEYBOARD_ACTIVITY_SERIAL: AtomicU64 = AtomicU64::new(0);
 static PENDING_BINDING_INPUT: AtomicU32 = AtomicU32::new(KeyCode::NONE.raw());
+
+// Low-level hooks run before GetAsyncKeyState is updated. Publish the state
+// from the hook itself, before waking a controller, to avoid a missed edge.
+static PHYSICAL_KEYS: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+static INPUT_CHANGES: OnceLock<InputChanges> = OnceLock::new();
+
+fn input_changes() -> &'static InputChanges {
+    INPUT_CHANGES.get_or_init(InputChanges::default)
+}
+
+fn physical_down(key: KeyCode) -> bool {
+    match key {
+        KeyCode::SHIFT => physical_down(KeyCode::LSHIFT) || physical_down(KeyCode::RSHIFT),
+        KeyCode::CONTROL => physical_down(KeyCode::LCONTROL) || physical_down(KeyCode::RCONTROL),
+        KeyCode::MENU => physical_down(KeyCode::LMENU) || physical_down(KeyCode::RMENU),
+        _ => PHYSICAL_KEYS.get(key.raw() as usize).is_some_and(|v| v.load(Ordering::Acquire)),
+    }
+}
+
+fn observe_physical_key(key: KeyCode, down: bool) {
+    if let Some(state) = PHYSICAL_KEYS.get(key.raw() as usize)
+        && state.swap(down, Ordering::AcqRel) != down
+    {
+        input_changes().signal();
+    }
+}
+
+fn input_hooks_ready() -> bool {
+    WHEEL_HOOK_READY.load(Ordering::Acquire)
+        && KEYBOARD_HOOK_READY.load(Ordering::Acquire)
+        && !WHEEL_HOOK_HANDLE.load(Ordering::Acquire).is_null()
+}
 
 #[derive(Default)]
 struct WheelHookLifecycle {
@@ -178,6 +212,8 @@ unsafe extern "system" fn keyboard_activity_hook(
         let event = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
         if !keyboard_event_is_injected(event) {
             REAL_KEYBOARD_ACTIVITY_SERIAL.fetch_add(1, Ordering::Release);
+            let down = matches!(u32::try_from(wparam), Ok(WM_KEYDOWN | WM_SYSKEYDOWN));
+            observe_physical_key(KeyCode::new(event.vkCode), down);
         }
     }
     let hook = KEYBOARD_HOOK_HANDLE.load(Ordering::Acquire);
@@ -190,13 +226,34 @@ unsafe extern "system" fn binding_mouse_wheel_hook(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if hook_code_is_action(code) && u32::try_from(wparam) == Ok(WM_MOUSEWHEEL) && lparam != 0 {
-        // SAFETY: WH_MOUSE_LL supplies an MSLLHOOKSTRUCT pointer for HC_ACTION mouse messages.
+    if hook_code_is_action(code) && lparam != 0 {
+        // SAFETY: WH_MOUSE_LL supplies an MSLLHOOKSTRUCT for HC_ACTION.
         let event = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
         if !mouse_event_is_injected(event) {
-            let delta = u16::try_from(event.mouseData >> 16).unwrap_or_default().cast_signed();
-            if let Some(key) = windows_wheel_direction(delta) {
-                PENDING_BINDING_INPUT.store(key.raw(), Ordering::Release);
+            let message = u32::try_from(wparam).unwrap_or_default();
+            let button = match message {
+                WM_LBUTTONDOWN | WM_LBUTTONUP => Some(KeyCode::LBUTTON),
+                WM_RBUTTONDOWN | WM_RBUTTONUP => Some(KeyCode::RBUTTON),
+                WM_MBUTTONDOWN | WM_MBUTTONUP => Some(KeyCode::MBUTTON),
+                WM_XBUTTONDOWN | WM_XBUTTONUP => match u16::try_from(event.mouseData >> 16) {
+                    Ok(XBUTTON1) => Some(KeyCode::XBUTTON1),
+                    Ok(XBUTTON2) => Some(KeyCode::XBUTTON2),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(key) = button {
+                let down = matches!(
+                    message,
+                    WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+                );
+                observe_physical_key(key, down);
+            } else if message == WM_MOUSEWHEEL {
+                let delta = u16::try_from(event.mouseData >> 16).unwrap_or_default().cast_signed();
+                if let Some(key) = windows_wheel_direction(delta) {
+                    PENDING_BINDING_INPUT.store(key.raw(), Ordering::Release);
+                    input_changes().signal();
+                }
             }
         }
     }
@@ -218,7 +275,14 @@ fn wheel_hook_thread() {
         KEYBOARD_HOOK_READY.store(!keyboard_hook.is_null(), Ordering::Release);
         let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(binding_mouse_wheel_hook), module, 0);
         WHEEL_HOOK_HANDLE.store(hook, Ordering::Release);
+        for (raw, state) in PHYSICAL_KEYS.iter().enumerate() {
+            let down = GetAsyncKeyState(i32::try_from(raw).unwrap_or_default()).cast_unsigned()
+                & 0x8000
+                != 0;
+            state.store(down, Ordering::Release);
+        }
         WHEEL_HOOK_READY.store(true, Ordering::Release);
+        input_changes().signal();
 
         while WHEEL_HOOK_RUNNING.load(Ordering::Acquire) {
             let result = GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0);
@@ -241,6 +305,7 @@ fn wheel_hook_thread() {
     KEYBOARD_HOOK_READY.store(false, Ordering::Release);
     WHEEL_HOOK_THREAD_ID.store(0, Ordering::Release);
     WHEEL_HOOK_READY.store(false, Ordering::Release);
+    input_changes().signal();
 }
 
 #[allow(clippy::significant_drop_tightening)]
@@ -577,8 +642,25 @@ impl KeyState for WindowsKeyState {
         let Some(vkey) = windows_virtual_key(key) else {
             return false;
         };
+        if input_hooks_ready() {
+            return physical_down(key);
+        }
         // SAFETY: GetAsyncKeyState accepts a Win32 virtual-key code and has no pointer arguments.
         (unsafe { GetAsyncKeyState(vkey) }.cast_unsigned() & 0x8000) != 0
+    }
+
+    fn input_change_sequence(&self) -> Option<u64> {
+        input_hooks_ready().then(|| input_changes().sequence())
+    }
+
+    fn wait_for_input_change(&self, since: u64, max_wait: Duration) {
+        if input_hooks_ready() {
+            input_changes().wait(since, max_wait);
+        }
+    }
+
+    fn wake_input_waiters(&self) {
+        input_changes().signal();
     }
 
     fn current_pressed_key(&self) -> Option<KeyCode> {

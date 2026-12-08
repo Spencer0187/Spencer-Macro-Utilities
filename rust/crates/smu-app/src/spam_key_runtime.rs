@@ -17,9 +17,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-const CONTROLLER_POLL_INTERVAL: Duration = Duration::from_millis(2);
-const IDLE_WORKER_POLL_INTERVAL: Duration = Duration::from_millis(2);
-
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpamKeyInstanceSettings {
@@ -86,6 +83,7 @@ impl Drop for RuntimeSlot {
 }
 
 pub struct SpamKeyController {
+    input: Arc<dyn InputDevice>,
     running: Arc<AtomicBool>,
     settings: Arc<Mutex<SpamKeyControllerSettings>>,
     controller: Mutex<Option<JoinHandle<()>>>,
@@ -116,6 +114,7 @@ impl SpamKeyController {
         foreground: Arc<dyn ProcessForeground>,
         initial_settings: SpamKeyControllerSettings,
     ) -> Self {
+        let controller_input_lease = Arc::clone(&input);
         let running = Arc::new(AtomicBool::new(true));
         let settings = Arc::new(Mutex::new(initial_settings));
         let worker_running = Arc::clone(&running);
@@ -123,7 +122,12 @@ impl SpamKeyController {
         let controller = std::thread::spawn(move || {
             controller_loop(&worker_running, &worker_settings, &input, &discovery, &foreground);
         });
-        Self { running, settings, controller: Mutex::new(Some(controller)) }
+        Self {
+            input: controller_input_lease,
+            running,
+            settings,
+            controller: Mutex::new(Some(controller)),
+        }
     }
 
     pub fn update_settings(&self, settings: SpamKeyControllerSettings) {
@@ -133,6 +137,7 @@ impl SpamKeyController {
         }
         *current = settings;
         drop(current);
+        self.input.wake_input_waiters();
         if let Some(controller) = lock(&self.controller).as_ref() {
             controller.thread().unpark();
         }
@@ -140,6 +145,7 @@ impl SpamKeyController {
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::Release);
+        self.input.wake_input_waiters();
         let controller = lock(&self.controller).take();
         if let Some(controller) = controller {
             controller.thread().unpark();
@@ -165,6 +171,7 @@ fn controller_loop(
     let mut was_pressed = Vec::<bool>::new();
     let mut slots = Vec::<RuntimeSlot>::new();
     while running.load(Ordering::Acquire) {
+        let input_sequence = input.input_change_sequence();
         let current = lock(settings).clone();
         targets.refresh_if_due(&current.process_selector, false, discovery.as_ref());
         resize_slots(&mut slots, &current.instances, running, input);
@@ -208,12 +215,22 @@ fn controller_loop(
                 instance.hold_mode,
             );
             was_pressed[index] = decision.next_was_pressed;
+            let before = slots[index].active.load(Ordering::Acquire);
             apply_thread_action(decision.thread_action, slots[index].active.as_ref());
+            if before != slots[index].active.load(Ordering::Acquire)
+                && let Some(worker) = slots[index].worker.as_ref()
+            {
+                worker.thread().unpark();
+            }
         }
         if current.macro_enabled
             && current.instances.iter().any(|instance| instance.section_enabled)
         {
-            std::thread::sleep(CONTROLLER_POLL_INTERVAL);
+            crate::runtime_input::wait_for_hotkey(
+                input.as_ref(),
+                input_sequence,
+                crate::runtime_input::FOREGROUND_RECHECK,
+            );
         } else {
             // Park inactive instances; update_settings wakes this thread synchronously.
             std::thread::park_timeout(Duration::from_secs(1));
@@ -262,10 +279,9 @@ fn worker_loop(
         let current = lock(settings).clone();
         if active.load(Ordering::Acquire) && current.section_enabled {
             execute_iteration(settings, input, std::thread::sleep);
-        } else if !current.section_enabled {
-            std::thread::park_timeout(Duration::from_secs(1));
         } else {
-            std::thread::sleep(IDLE_WORKER_POLL_INTERVAL);
+            // Activation, settings changes and shutdown all unpark this slot.
+            std::thread::park_timeout(Duration::from_secs(1));
         }
     }
     active.store(false, Ordering::Release);

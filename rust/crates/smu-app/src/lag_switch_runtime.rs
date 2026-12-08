@@ -1,6 +1,6 @@
 //! Live Windows/Linux Lag Switch controller vertical slice.
 //!
-//! The controller retains the legacy 2 ms polling cadence and owns hotkey edge/config-cache state.
+//! The controller waits for input or its next deadline and owns hotkey edge/config-cache state.
 //! It performs no blocking packet work; the native network service owns packet interception and its
 //! dynamic-target refresh worker.
 
@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const CONTROLLER_POLL_INTERVAL: Duration = Duration::from_millis(2);
 pub const DEFAULT_LAG_SWITCH_HOTKEY: Hotkey = Hotkey::new(0xBB);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,6 +95,7 @@ impl LagSwitchStepContext for StepContext<'_> {
 }
 
 pub struct LagSwitchController {
+    input: Arc<dyn KeyState>,
     running: Arc<AtomicBool>,
     backend_enabled: Arc<AtomicBool>,
     settings: Arc<Mutex<LagSwitchControllerSettings>>,
@@ -129,6 +129,7 @@ impl LagSwitchController {
         backend_enabled: Arc<AtomicBool>,
         initial_settings: LagSwitchControllerSettings,
     ) -> Self {
+        let controller_input_lease = Arc::clone(&input);
         let running = Arc::new(AtomicBool::new(true));
         let settings = Arc::new(Mutex::new(initial_settings));
         let helper_prompt_requested = Arc::new(AtomicBool::new(false));
@@ -148,6 +149,7 @@ impl LagSwitchController {
         });
 
         Self {
+            input: controller_input_lease,
             running,
             backend_enabled,
             settings,
@@ -163,6 +165,7 @@ impl LagSwitchController {
         }
         *current = settings;
         drop(current);
+        self.input.wake_input_waiters();
         // Wake an inactive controller immediately when the user enables or changes its module.
         if let Some(handle) = lock(&self.worker).as_ref() {
             handle.thread().unpark();
@@ -175,6 +178,7 @@ impl LagSwitchController {
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::Release);
+        self.input.wake_input_waiters();
         let worker = lock(&self.worker).take();
         if let Some(worker) = worker {
             worker.thread().unpark();
@@ -199,6 +203,7 @@ fn controller_loop(
 ) {
     let mut state = ControllerState::default();
     while running.load(Ordering::Acquire) {
+        let input_sequence = input.input_change_sequence();
         let current = lock(settings).clone();
         if current.macro_enabled {
             process_step(
@@ -211,13 +216,39 @@ fn controller_loop(
             );
         }
         if current.macro_enabled && current.section_enabled {
-            std::thread::sleep(CONTROLLER_POLL_INTERVAL);
+            crate::runtime_input::wait_for_hotkey(
+                input,
+                input_sequence,
+                lag_switch_wait_budget(&current, &state, backend),
+            );
         } else {
             // No hotkeys can fire while disabled. Avoid a 2 ms polling loop entirely.
             // update_settings unparks this thread immediately upon any settings change.
             std::thread::park_timeout(Duration::from_secs(1));
         }
     }
+}
+
+fn lag_switch_wait_budget(
+    settings: &LagSwitchControllerSettings,
+    state: &ControllerState,
+    backend: &dyn LagSwitchControl,
+) -> Duration {
+    let fallback = crate::runtime_input::FOREGROUND_RECHECK;
+    if settings.config.auto_unblock
+        && backend.is_base_blocking_active()
+        && let Ok(duration) = Duration::try_from_secs_f32(settings.config.max_duration_seconds)
+    {
+        return duration
+            .saturating_sub(state.start_time.elapsed())
+            .max(Duration::from_micros(100))
+            .min(fallback);
+    }
+    // Hold mode can re-enable after auto-unblock; preserve the old retry cadence.
+    if !settings.toggle_mode && state.was_pressed && !backend.is_base_blocking_active() {
+        return Duration::from_millis(2);
+    }
+    fallback
 }
 
 fn process_step(
@@ -313,6 +344,27 @@ mod tests {
         init_success: AtomicBool,
         init_calls: AtomicUsize,
         configs: Mutex<Vec<LagSwitchConfig>>,
+    }
+
+    #[test]
+    fn event_wait_preserves_auto_unblock_deadline_and_hold_retry() {
+        let backend = FakeBackend::default();
+        let mut settings = LagSwitchControllerSettings::default();
+        let mut state = ControllerState::default();
+        assert_eq!(lag_switch_wait_budget(&settings, &state, &backend), Duration::from_millis(25));
+        settings.config.auto_unblock = true;
+        settings.config.max_duration_seconds = 0.010;
+        backend.base_blocking.store(true, Ordering::Release);
+        state.start_time = Instant::now();
+        assert!(lag_switch_wait_budget(&settings, &state, &backend) <= Duration::from_millis(10));
+        state.start_time = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("monotonic clock supports subtraction");
+        assert_eq!(lag_switch_wait_budget(&settings, &state, &backend), Duration::from_micros(100));
+        backend.base_blocking.store(false, Ordering::Release);
+        settings.toggle_mode = false;
+        state.was_pressed = true;
+        assert_eq!(lag_switch_wait_budget(&settings, &state, &backend), Duration::from_millis(2));
     }
 
     impl LagSwitchControl for FakeBackend {

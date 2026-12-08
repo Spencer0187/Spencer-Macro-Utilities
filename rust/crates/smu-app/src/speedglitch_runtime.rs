@@ -16,8 +16,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-const CONTROLLER_POLL_INTERVAL: Duration = Duration::from_millis(2);
-const IDLE_WORKER_POLL_INTERVAL: Duration = Duration::from_millis(2);
 pub const DEFAULT_SPEEDGLITCH_HOTKEY: Hotkey = Hotkey::new(0x58);
 
 #[allow(clippy::struct_excessive_bools)]
@@ -51,6 +49,7 @@ impl Default for SpeedglitchControllerSettings {
 }
 
 pub struct SpeedglitchController {
+    input: Arc<dyn InputDevice>,
     running: Arc<AtomicBool>,
     settings: Arc<Mutex<SpeedglitchControllerSettings>>,
     worker_allowed: Arc<AtomicBool>,
@@ -86,6 +85,7 @@ impl SpeedglitchController {
         foreground: Arc<dyn ProcessForeground>,
         initial_settings: SpeedglitchControllerSettings,
     ) -> Self {
+        let controller_input_lease = Arc::clone(&input);
         let running = Arc::new(AtomicBool::new(true));
         let settings = Arc::new(Mutex::new(initial_settings));
         let worker_allowed = Arc::new(AtomicBool::new(false));
@@ -123,6 +123,7 @@ impl SpeedglitchController {
         });
 
         Self {
+            input: controller_input_lease,
             running,
             settings,
             worker_allowed,
@@ -139,6 +140,7 @@ impl SpeedglitchController {
         }
         *current = settings;
         drop(current);
+        self.input.wake_input_waiters();
         // Wake an inactive controller immediately when the user enables or changes its module.
         if let Some(handle) = lock(&self.controller).as_ref() {
             handle.thread().unpark();
@@ -150,6 +152,7 @@ impl SpeedglitchController {
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::Release);
+        self.input.wake_input_waiters();
         self.worker_allowed.store(false, Ordering::Release);
         let controller = lock(&self.controller).take();
         if let Some(controller) = controller {
@@ -183,10 +186,11 @@ fn controller_loop(
     let mut targets = crate::target_runtime::TargetProcessCache::default();
     let mut was_pressed = false;
     while running.load(Ordering::Acquire) {
+        let input_sequence = input.input_change_sequence();
         let current = lock(settings).clone();
         targets.refresh_if_due(&current.process_selector, false, discovery);
         if !current.macro_enabled {
-            worker_allowed.store(false, Ordering::Release);
+            crate::runtime_input::publish_worker_flag(input, worker_allowed, false);
             std::thread::park_timeout(Duration::from_secs(1));
             continue;
         }
@@ -194,7 +198,7 @@ fn controller_loop(
         let foreground_allowed =
             targets.foreground_allowed(current.disable_outside_target, foreground);
         let section_enabled = foreground_allowed && current.section_enabled;
-        worker_allowed.store(section_enabled, Ordering::Release);
+        crate::runtime_input::publish_worker_flag(input, worker_allowed, section_enabled);
         let hotkey_pressed =
             section_enabled && crate::runtime_input::hotkey_pressed(input, current.hotkey);
         let toggle_switch = !hotkey_pressed && current.hold_mode;
@@ -207,17 +211,21 @@ fn controller_loop(
         );
         let previous_active = active.load(Ordering::Acquire);
         let next_active = apply_speedglitch_state_action(edge.state_action, previous_active);
-        active.store(next_active, Ordering::Release);
+        crate::runtime_input::publish_worker_flag(input, active, next_active);
         was_pressed = edge.next_was_pressed;
         if current.macro_enabled && current.section_enabled {
-            std::thread::sleep(CONTROLLER_POLL_INTERVAL);
+            crate::runtime_input::wait_for_hotkey(
+                input,
+                input_sequence,
+                crate::runtime_input::FOREGROUND_RECHECK,
+            );
         } else {
             // No hotkeys can fire while disabled. Avoid a 2 ms polling loop entirely.
             // update_settings unparks this thread immediately upon any settings change.
             std::thread::park_timeout(Duration::from_secs(1));
         }
     }
-    worker_allowed.store(false, Ordering::Release);
+    crate::runtime_input::publish_worker_flag(input, worker_allowed, false);
 }
 
 fn worker_loop(
@@ -228,6 +236,7 @@ fn worker_loop(
     input: &dyn InputDevice,
 ) {
     while running.load(Ordering::Acquire) {
+        let input_sequence = input.input_change_sequence();
         let current = lock(settings).clone();
         if current.macro_enabled
             && worker_allowed.load(Ordering::Acquire)
@@ -239,7 +248,7 @@ fn worker_loop(
             // Park disabled worker lanes rather than waking 500 times per second.
             std::thread::park_timeout(Duration::from_secs(1));
         } else {
-            std::thread::sleep(IDLE_WORKER_POLL_INTERVAL);
+            crate::runtime_input::wait_for_hotkey(input, input_sequence, Duration::from_secs(1));
         }
     }
 }

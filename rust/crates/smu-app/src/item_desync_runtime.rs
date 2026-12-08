@@ -1,8 +1,8 @@
 //! Live Linux Item Desync controller.
 //!
-//! The C++ runtime emits two immediate down/up pulses for the selected inventory slot every 2 ms
-//! while the hotkey remains physically pressed. This controller keeps that per-poll ordering on its
-//! own long-lived lane so the pulse train cannot monopolize other macro controllers.
+//! Restore the original dedicated `ItemDesyncLoop` semantics: two immediate down/up pulses
+//! per iteration while the trigger is held, with no explicit active delay. When inactive,
+//! wait for input or a foreground recheck instead of polling.
 
 use smu_core::{Hotkey, KeyCode};
 use smu_input::InputDevice;
@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-const CONTROLLER_POLL_INTERVAL: Duration = Duration::from_millis(2);
 pub const DEFAULT_ITEM_DESYNC_HOTKEY: Hotkey = Hotkey::new(0x74);
 
 #[allow(clippy::struct_excessive_bools)]
@@ -42,6 +41,7 @@ impl Default for ItemDesyncControllerSettings {
 }
 
 pub struct ItemDesyncController {
+    input: Arc<dyn InputDevice>,
     running: Arc<AtomicBool>,
     settings: Arc<Mutex<ItemDesyncControllerSettings>>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -72,6 +72,7 @@ impl ItemDesyncController {
         foreground: Arc<dyn ProcessForeground>,
         initial_settings: ItemDesyncControllerSettings,
     ) -> Self {
+        let controller_input_lease = Arc::clone(&input);
         let running = Arc::new(AtomicBool::new(true));
         let settings = Arc::new(Mutex::new(initial_settings));
         let worker_running = Arc::clone(&running);
@@ -85,7 +86,7 @@ impl ItemDesyncController {
                 foreground.as_ref(),
             );
         });
-        Self { running, settings, worker: Mutex::new(Some(worker)) }
+        Self { input: controller_input_lease, running, settings, worker: Mutex::new(Some(worker)) }
     }
 
     pub fn update_settings(&self, settings: ItemDesyncControllerSettings) {
@@ -95,6 +96,7 @@ impl ItemDesyncController {
         }
         *current = settings;
         drop(current);
+        self.input.wake_input_waiters();
         // Wake an inactive controller immediately when the user enables or changes its module.
         if let Some(handle) = lock(&self.worker).as_ref() {
             handle.thread().unpark();
@@ -103,6 +105,7 @@ impl ItemDesyncController {
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::Release);
+        self.input.wake_input_waiters();
         let worker = lock(&self.worker).take();
         if let Some(worker) = worker {
             worker.thread().unpark();
@@ -126,6 +129,7 @@ fn controller_loop(
 ) {
     let mut targets = crate::target_runtime::TargetProcessCache::default();
     while running.load(Ordering::Acquire) {
+        let input_sequence = input.input_change_sequence();
         let current = lock(settings).clone();
         targets.refresh_if_due(&current.process_selector, false, discovery);
         if !current.macro_enabled {
@@ -135,9 +139,18 @@ fn controller_loop(
 
         let foreground_allowed =
             targets.foreground_allowed(current.disable_outside_target, foreground);
-        process_step(&current, foreground_allowed, input);
+        let pulsed = process_step(&current, foreground_allowed, input);
+        if pulsed {
+            // The pre-port Windows implementation had no active-loop delay.
+            // Recheck running, configuration, foreground and physical input each iteration.
+            continue;
+        }
         if current.macro_enabled && current.section_enabled {
-            std::thread::sleep(CONTROLLER_POLL_INTERVAL);
+            crate::runtime_input::wait_for_hotkey(
+                input,
+                input_sequence,
+                crate::runtime_input::FOREGROUND_RECHECK,
+            );
         } else {
             // No hotkeys can fire while disabled. Avoid a 2 ms polling loop entirely.
             // update_settings unparks this thread immediately upon any settings change.

@@ -14,8 +14,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-const CONTROLLER_POLL_INTERVAL: Duration = Duration::from_millis(2);
-const MOTION_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(2);
 pub const DEFAULT_HHJ_HOTKEY: Hotkey = Hotkey::new(0x05);
 
 #[allow(clippy::struct_excessive_bools)]
@@ -79,6 +77,7 @@ impl Default for HhjControllerSettings {
 }
 
 pub struct HhjController {
+    input: Arc<dyn InputDevice>,
     running: Arc<AtomicBool>,
     settings: Arc<Mutex<HhjControllerSettings>>,
     shared_active: Arc<AtomicBool>,
@@ -114,6 +113,7 @@ impl HhjController {
         shared_active: Arc<AtomicBool>,
         initial_settings: HhjControllerSettings,
     ) -> Self {
+        let controller_input_lease = Arc::clone(&input);
         let running = Arc::new(AtomicBool::new(true));
         let settings = Arc::new(Mutex::new(initial_settings));
 
@@ -150,6 +150,7 @@ impl HhjController {
         };
 
         Self {
+            input: controller_input_lease,
             running,
             settings,
             shared_active,
@@ -165,6 +166,7 @@ impl HhjController {
         }
         *current = settings;
         drop(current);
+        self.input.wake_input_waiters();
         // Wake an inactive controller immediately when the user enables or changes its module.
         if let Some(handle) = lock(&self.controller).as_ref() {
             handle.thread().unpark();
@@ -176,6 +178,7 @@ impl HhjController {
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::Release);
+        self.input.wake_input_waiters();
         let controller = lock(&self.controller).take();
         if let Some(controller) = controller {
             controller.thread().unpark();
@@ -209,6 +212,7 @@ fn controller_loop(
     let mut was_pressed = false;
     let mut workers = Vec::<JoinHandle<()>>::new();
     while running.load(Ordering::Acquire) {
+        let input_sequence = input.input_change_sequence();
         prune_finished_workers(&mut workers);
         let current = lock(settings).clone();
         targets.refresh_if_due(
@@ -246,7 +250,11 @@ fn controller_loop(
             }));
         }
         if current.macro_enabled && current.section_enabled {
-            std::thread::sleep(CONTROLLER_POLL_INTERVAL);
+            crate::runtime_input::wait_for_hotkey(
+                input.as_ref(),
+                input_sequence,
+                crate::runtime_input::FOREGROUND_RECHECK,
+            );
         } else {
             // No hotkeys can fire while disabled. Avoid a 2 ms polling loop entirely.
             // update_settings unparks this thread immediately upon any settings change.
@@ -325,7 +333,7 @@ fn execute_worker(
     let delay2_ms = lock(settings).delay2_ms;
     sleep_ms(delay2_ms, &mut sleep);
     if lock(settings).length_ms > 0 {
-        shared_active.store(true, Ordering::Release);
+        crate::runtime_input::publish_worker_flag(input, shared_active, true);
     }
 
     let delay3_ms = lock(settings).delay3_ms;
@@ -337,7 +345,7 @@ fn execute_worker(
     if lock(settings).length_ms > 0 {
         let length_ms = lock(settings).length_ms;
         sleep_ms(length_ms, &mut sleep);
-        shared_active.store(false, Ordering::Release);
+        crate::runtime_input::publish_worker_flag(input, shared_active, false);
     }
 }
 
@@ -348,17 +356,16 @@ fn motion_loop(
     input: &dyn InputDevice,
 ) {
     while running.load(Ordering::Acquire) {
+        let input_sequence = input.input_change_sequence();
         let current = lock(settings).clone();
         if current.macro_enabled && current.section_enabled && shared_active.load(Ordering::Acquire)
         {
             execute_motion_cycle(settings, input, std::thread::sleep);
         } else if !current.macro_enabled || !current.section_enabled {
-            // Floor Bounce can activate the shared motion flag, so preserve 2 ms polling
-            // whenever HHJ is enabled. Only park if HHJ cannot run at all; settings updates
-            // explicitly wake the motion worker when re-enabled.
+            // Settings updates explicitly wake the disabled motion worker.
             std::thread::park_timeout(Duration::from_secs(1));
         } else {
-            std::thread::sleep(MOTION_IDLE_POLL_INTERVAL);
+            crate::runtime_input::wait_for_hotkey(input, input_sequence, Duration::from_secs(1));
         }
     }
 }

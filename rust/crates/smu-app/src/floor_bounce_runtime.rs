@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-const CONTROLLER_POLL_INTERVAL: Duration = Duration::from_millis(2);
 pub const DEFAULT_FLOOR_BOUNCE_HOTKEY: Hotkey = Hotkey::new(0x73);
 
 #[allow(clippy::struct_excessive_bools)]
@@ -50,6 +49,7 @@ impl Default for FloorBounceControllerSettings {
 }
 
 pub struct FloorBounceController {
+    input: Arc<dyn InputDevice>,
     running: Arc<AtomicBool>,
     settings: Arc<Mutex<FloorBounceControllerSettings>>,
     shared_hhj_active: Arc<AtomicBool>,
@@ -84,6 +84,7 @@ impl FloorBounceController {
         shared_hhj_active: Arc<AtomicBool>,
         initial_settings: FloorBounceControllerSettings,
     ) -> Self {
+        let controller_input_lease = Arc::clone(&input);
         let running = Arc::new(AtomicBool::new(true));
         let settings = Arc::new(Mutex::new(initial_settings));
         let worker_running = Arc::clone(&running);
@@ -100,7 +101,13 @@ impl FloorBounceController {
                 &worker_hhj_active,
             );
         });
-        Self { running, settings, shared_hhj_active, controller: Mutex::new(Some(controller)) }
+        Self {
+            input: controller_input_lease,
+            running,
+            settings,
+            shared_hhj_active,
+            controller: Mutex::new(Some(controller)),
+        }
     }
 
     pub fn update_settings(&self, settings: FloorBounceControllerSettings) {
@@ -110,6 +117,7 @@ impl FloorBounceController {
         }
         *current = settings;
         drop(current);
+        self.input.wake_input_waiters();
         // Wake an inactive controller immediately when the user enables or changes its module.
         if let Some(handle) = lock(&self.controller).as_ref() {
             handle.thread().unpark();
@@ -118,6 +126,7 @@ impl FloorBounceController {
 
     pub fn stop(&self) {
         self.running.store(false, Ordering::Release);
+        self.input.wake_input_waiters();
         let controller = lock(&self.controller).take();
         if let Some(controller) = controller {
             controller.thread().unpark();
@@ -146,6 +155,7 @@ fn controller_loop(
     let mut was_pressed = false;
     let mut workers = Vec::<JoinHandle<()>>::new();
     while running.load(Ordering::Acquire) {
+        let input_sequence = input.input_change_sequence();
         prune_finished_workers(&mut workers);
         let current = lock(settings).clone();
         targets.refresh_if_due(
@@ -183,7 +193,11 @@ fn controller_loop(
             }));
         }
         if current.macro_enabled && current.section_enabled {
-            std::thread::sleep(CONTROLLER_POLL_INTERVAL);
+            crate::runtime_input::wait_for_hotkey(
+                input.as_ref(),
+                input_sequence,
+                crate::runtime_input::FOREGROUND_RECHECK,
+            );
         } else {
             // No hotkeys can fire while disabled. Avoid a 2 ms polling loop entirely.
             // update_settings unparks this thread immediately upon any settings change.
@@ -236,10 +250,10 @@ fn execute_worker(
     input.hold_key_chord(Hotkey::new(shift_key_action));
     let delay2_ms = lock(settings).delay2_ms;
     sleep_ms(delay2_ms, &mut sleep);
-    shared_hhj_active.store(true, Ordering::Release);
+    crate::runtime_input::publish_worker_flag(input, shared_hhj_active, true);
     let delay3_ms = lock(settings).delay3_ms;
     sleep_ms(delay3_ms, &mut sleep);
-    shared_hhj_active.store(false, Ordering::Release);
+    crate::runtime_input::publish_worker_flag(input, shared_hhj_active, false);
     sleep(Duration::from_millis(100));
     let shift_key_release = lock(settings).shift_key;
     input.release_key_chord(Hotkey::new(shift_key_release));

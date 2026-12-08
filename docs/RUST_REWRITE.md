@@ -1121,6 +1121,41 @@ scheduler delay of the sampling thread, so its tail cannot be attributed
 solely to the process-control syscall. These experiments used an instrumented
 isolated harness, not a timing guarantee for hardware input or the full UI.
 
+## December 7 cross-platform hotkey notification migration
+
+All three native input backends now expose the sequence-based wake interface.
+The Linux evdev reader and macOS event tap share the notifier with the Windows
+low-level keyboard/mouse hooks. Windows publishes physical state from the
+hooks before notification rather than reading asynchronous key state before
+the OS has updated it; injected events are excluded when the hooks are ready.
+A failed or unavailable hook retains the compatibility polling fallback.
+
+The remaining 14 built-in hotkey controller lanes wait for input and
+configuration notifications, with bounded 25 ms foreground/target rechecks.
+Freeze, Bunnyhop, and Lua script hotkeys already used this interface. Continuous
+macro workers wake on activation/state changes instead of polling their idle
+flags. Anti-AFK uses input-aware 100 ms timer rechecks. Lag Switch retains its
+auto-unblock deadline and hold-mode retry cadence. Intentional macro timing
+delays are otherwise unchanged.
+
+Item Desync restores the pre-port dedicated Windows loop's lack of an explicit
+active delay; the portable C++ rewrite in `ca219a4` introduced a shared 2 ms
+controller delay, which the Rust port inherited. The controller checks physical
+input, configuration, foreground and shutdown each iteration, and waits for
+notifications while inactive. Its active CPU consumption is not reduced by
+the idle optimization. No live unbounded input stress run was performed.
+
+Lua's existing delay arguments accept zero for pressKey, clickMouse, typeText,
+sleep and sleepMicros; zero is not rounded up to one millisecond. Existing
+mock-input and VM regression tests cover zero-delay key release, text input
+and zero-duration sleep coercion. No Lua API change is required.
+
+Validation: 693 Linux workspace tests, 419 native macOS app/input/scripting
+tests, strict Clippy for app/input on both hosts, and Windows input crate
+cross-check (including tests). Full Windows app cross-check is blocked by
+the missing MinGW C++ compiler; native Windows verification remains open.
+The branch is isolated from the parallel input-capture changes.
+
 ## Release cutover readiness
 
 Application-code parity is complete enough that the remaining work is release promotion rather than another
