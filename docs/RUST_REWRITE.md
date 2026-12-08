@@ -1156,6 +1156,60 @@ cross-check (including tests). Full Windows app cross-check is blocked by
 the missing MinGW C++ compiler; native Windows verification remains open.
 The branch is isolated from the parallel input-capture changes.
 
+## December 7 integrated suspension and release review
+
+The macOS and cross-platform notification commits were fast-forwarded into
+`rust-rewrite` and reconciled with physical input capture. The subsequent
+input-capture commit is `26b02be`. The complete integrated Linux workspace
+passed 706 tests, and the integrated Apple Silicon app/input/process/scripting
+suite passed 437 tests. Strict Clippy for app/input/process was brought back
+into compliance on Linux and macOS.
+
+Linux process control now shares per-identity suspension ownership across
+overlapping selected roots. Each member has its own lock, so an authorization
+or kernel operation on an unrelated process does not hold a global registry
+lock. Repeated suspension reasserts the original method; external SIGCONT
+and external cgroup thaw were reproduced and recovered in live tests.
+A final owner releases the process, and failed releases remain tracked.
+Different roots sharing a member are supported; the PID-only ProcessControl
+interface still cannot distinguish two independent callers requesting the
+same root. The existing process generation checks do not eliminate the
+small check-to-signal PID reuse race.
+
+Generic discovery reads the parent PID from a bounded stat prefix with a
+fallback for incomplete reads and constructs an adjacency index. It no longer
+resolves executable metadata for unrelated processes. The verified Rosemary
+fast path remains intact.
+
+| Backend | Earlier median suspend | Latest median suspend | Latest P95 |
+| --- | ---: | ---: | ---: |
+| Linux signal | 2.628 ms | 1.427 ms | 2.253 ms |
+| Linux delegated cgroup | 2.717 ms | 1.594 ms | 2.415 ms |
+
+The new release probe passed 300 timed cycles per backend, 100 duplicate /
+independent interleavings per backend, both overlap-release orders, external
+resume/reassertion, and exit cleanup. An earlier revision of the ownership
+fix additionally passed 800 concurrent cycles per backend. The probes
+targeted disposable children, not live games; privileged Sober authorization
+is still unverified.
+
+Windows now tracks owned suspension by retained kernel process handle,
+avoiding duplicate NtSuspendProcess count increments, self-suspension, and
+resuming a reused PID. The native CI configuration includes a disposable
+heartbeat-child test covering 100 cycles, duplicate requests, independent
+targets, and process exit; it prints API-call latency. The exact test passed
+under isolated Wine (23 us median suspend, 29.8 us median resume), which
+is a compatibility result, not native Windows timing. The Windows backend
+and tests compile for MinGW; full application cross-compilation still needs
+a MinGW C++ compiler or the established native MSVC runner. Native Windows
+testing remains required before promotion, including externally changed
+Windows suspend counts, which are not reconciled by the idempotent registry.
+
+No production release or automatic-update flags were changed. GUI and
+Accessibility onboarding were verified on Apple Silicon earlier in this
+session. Windows production packaging, signing, standalone executable policy,
+and auto-update security/rollback acceptance remain release gates below.
+
 ## Release cutover readiness
 
 Application-code parity is complete enough that the remaining work is release promotion rather than another

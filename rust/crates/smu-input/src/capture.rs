@@ -10,7 +10,7 @@ use std::sync::{
 const KEY_COUNT: usize = 258;
 
 #[derive(Debug)]
-pub(crate) struct PhysicalKeys {
+pub struct PhysicalKeys {
     down: [AtomicBool; KEY_COUNT],
     // None means the owner ended while the key was down: consume its remaining
     // physical repeats and release, without allowing a new owner until key-up.
@@ -63,6 +63,7 @@ impl PhysicalKeys {
             return Err(InputError::retryable("release the physical key before capturing it"));
         }
         captures.insert(key, Some(owner));
+        drop(captures);
         Ok(())
     }
 
@@ -112,12 +113,13 @@ impl PhysicalKeys {
         for state in &self.down {
             state.store(false, Ordering::Release);
         }
+        drop(captures);
     }
 }
 
 /// Initial capture support is intentionally limited to non-modifier keyboard keys.
 /// Modifier aliases, lock state and mouse button state need separate policies.
-pub(crate) const fn capture_key_supported(key: KeyCode) -> bool {
+pub const fn capture_key_supported(key: KeyCode) -> bool {
     matches!(key.raw(), 0x08 | 0x09 | 0x0D | 0x1B | 0x20..=0x28 | 0x2D..=0x2E |
         0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F | 0x70..=0x87 | 0xBA..=0xC0 | 0xDB..=0xDF)
 }

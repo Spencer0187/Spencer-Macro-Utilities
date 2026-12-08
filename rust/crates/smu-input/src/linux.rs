@@ -230,7 +230,7 @@ impl EvdevUinputInputDevice {
         *lock(&self.device_paths) = known_paths.iter().cloned().collect();
         let shared = Arc::clone(&self.shared);
         threads.push(std::thread::spawn(move || {
-            monitor_capture_topology(&shared, &known_paths)
+            monitor_capture_topology(&shared, &known_paths);
         }));
         *lock(&self.readers) = readers;
         drop(threads);
@@ -248,12 +248,13 @@ impl EvdevUinputInputDevice {
             return Err(InputError::new("Restart SMU to refresh its input devices."));
         }
         {
-            let mut output = lock(&self.virtual_device);
-            let output = output
+            let mut output_guard = lock(&self.virtual_device);
+            let output = output_guard
                 .as_mut()
                 .ok_or_else(|| InputError::new("SMU output is unavailable"))?;
             verify_output_ungrabbed(output)
                 .map_err(|error| InputError::new(format!("Synthetic output: {error}")))?;
+            drop(output_guard);
         }
         let readers = lock(&self.readers);
         let mut forwarders = Vec::new();
@@ -395,12 +396,13 @@ impl KeyState for EvdevUinputInputDevice {
         // No input may be injected concurrently with this check. A grab here
         // is on SMU's own output only, never a user's physical input device.
         {
-            let mut output = lock(&self.virtual_device);
-            let output = output
+            let mut output_guard = lock(&self.virtual_device);
+            let output = output_guard
                 .as_mut()
                 .ok_or_else(|| InputError::new("SMU output is unavailable"))?;
             verify_output_ungrabbed(output)
-                .map_err(|error| output_capture_error(error, keyd_present))?;
+                .map_err(|error| output_capture_error(&error, keyd_present))?;
+            drop(output_guard);
         }
         if self.shared.key_states.is_down(key) {
             return Err(InputError::retryable(
@@ -421,6 +423,7 @@ impl KeyState for EvdevUinputInputDevice {
         }
         capture_readers(&self.shared, &selected, owner, key, keyd_present)?;
         self.shared.signal_physical_change();
+        drop(readers);
         Ok(())
     }
 
@@ -797,7 +800,7 @@ fn verify_output_ungrabbed(output: &mut VirtualDevice) -> io::Result<()> {
     device.ungrab()
 }
 
-fn output_capture_error(error: io::Error, keyd_present: bool) -> InputError {
+fn output_capture_error(error: &io::Error, keyd_present: bool) -> InputError {
     if error.raw_os_error() == Some(libc::EBUSY) && keyd_present {
         crate::diagnostics::report_keyd_capture_conflict();
         return InputError::new(
@@ -1123,7 +1126,7 @@ impl ReaderDevice {
 
     fn seed_physical_state(&mut self, shared: &SharedInputState) {
         if let Ok(keys) = self.device().and_then(Device::get_key_state) {
-            for key in keys.iter() {
+            for key in &keys {
                 self.held.insert(key.0);
                 update_device_key(shared, key.0, true, true);
             }
@@ -1298,6 +1301,7 @@ fn capture_readers(
             );
             created = true;
         }
+        drop(reader);
     }
     if created {
         std::thread::sleep(FORWARDER_SETTLE_TIME);
@@ -1316,7 +1320,7 @@ fn capture_readers(
                 .as_mut()
                 .ok_or_else(|| InputError::new("missing keyboard forwarder"))?;
             verify_output_ungrabbed(forwarder)
-                .map_err(|error| output_capture_error(error, keyd_present))?;
+                .map_err(|error| output_capture_error(&error, keyd_present))?;
         }
     }
     let mut acquired = Vec::new();
@@ -1405,6 +1409,7 @@ fn capture_readers(
             }
         }
     }
+    drop(guards);
     result
 }
 
@@ -1471,6 +1476,8 @@ fn update_device_key(
     if previous != aggregate {
         shared.signal_physical_change();
     }
+    // Keep aggregate count and published key state ordered across readers.
+    drop(counts);
     suppressed
 }
 
@@ -1820,7 +1827,7 @@ mod tests {
             (libc::EAGAIN, true, false),
             (libc::EBUSY, true, true),
         ] {
-            let _ = output_capture_error(io::Error::from_raw_os_error(errno), keyd);
+            let _ = output_capture_error(&io::Error::from_raw_os_error(errno), keyd);
             assert_eq!(crate::diagnostics::take_keyd_capture_conflict(), expected);
         }
         assert!(!crate::diagnostics::take_keyd_capture_conflict());
@@ -1883,6 +1890,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires Linux evdev/uinput access; only isolated virtual devices are grabbed"]
+    #[allow(clippy::too_many_lines)]
     fn native_same_key_capture_separates_hardware_and_injection() {
         let backend = EvdevUinputInputDevice::new();
         let keys = AttributeSet::from_iter([EvKeyCode::KEY_E, EvKeyCode::KEY_A]);
@@ -1899,10 +1907,10 @@ mod tests {
         let mut forwarder =
             create_forwarder(reader.device().expect("physical device")).expect("forwarder");
         let forward_path = test_virtual_node(&mut forwarder, FORWARDER_NAME);
-        let mut forwarded = test_observer(&forward_path);
-        forwarded
+        let mut delivered = test_observer(&forward_path);
+        delivered
             .grab()
-            .expect("isolate forwarded events from the user's desktop");
+            .expect("isolate delivered events from the user's desktop");
         reader.forwarder = Some(forwarder);
         let mut output = VirtualDevice::builder()
             .expect("uinput")
@@ -1936,7 +1944,7 @@ mod tests {
         send_physical(&mut reader, EvKeyCode::KEY_E, 1);
         assert!(backend.is_pressed(key));
         assert!(read_test_key_events(&mut original_observer).is_empty());
-        assert!(read_test_key_events(&mut forwarded).is_empty());
+        assert!(read_test_key_events(&mut delivered).is_empty());
 
         // Repeated synthetic transitions must not clear the physical latch.
         let mut events = Vec::new();
@@ -1959,7 +1967,7 @@ mod tests {
         send_physical(&mut reader, EvKeyCode::KEY_A, 1);
         send_physical(&mut reader, EvKeyCode::KEY_A, 0);
         assert_eq!(
-            read_test_key_events(&mut forwarded),
+            read_test_key_events(&mut delivered),
             [(EvKeyCode::KEY_A.0, 1), (EvKeyCode::KEY_A.0, 0)]
         );
         assert!(backend.is_pressed(key));
@@ -1970,9 +1978,9 @@ mod tests {
         assert!(shared.key_states.has_captures()); // draining the physical hold
         send_physical(&mut reader, EvKeyCode::KEY_E, 0);
         assert!(!backend.is_pressed(key));
-        assert!(read_test_key_events(&mut forwarded).is_empty());
+        assert!(read_test_key_events(&mut delivered).is_empty());
         assert!(!shared.key_states.has_captures());
-        forwarded.ungrab().expect("release forwarder observer");
+        delivered.ungrab().expect("release forwarder observer");
         reader.stop_forwarding();
         original_observer
             .grab()
@@ -2065,6 +2073,7 @@ mod tests {
             assert_eq!(observer.input_id().vendor(), SMU_VENDOR);
             assert_eq!(observer.input_id().product(), SMU_FORWARDER_PRODUCT);
             observer.grab().expect("isolate forwarded input");
+            drop(reader);
             observer
         };
         for value in [1, 0] {

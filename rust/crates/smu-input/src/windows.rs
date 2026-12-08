@@ -289,11 +289,11 @@ fn wheel_hook_thread() {
         WHEEL_HOOK_HANDLE.store(hook, Ordering::Release);
         // Seed keys already held at startup, before SMU can inject. Subsequent
         // updates come only from the low-level hooks, never from the merged state.
-        for raw in 1..=0xFE {
-            if matches!(raw, 0x10 | 0x11 | 0x12) {
+        for raw in 1_u32..=0xFE {
+            if matches!(raw, 0x10..=0x12) {
                 continue;
             }
-            let down = GetAsyncKeyState(raw as i32).cast_unsigned() & 0x8000 != 0;
+            let down = GetAsyncKeyState(raw.cast_signed()).cast_unsigned() & 0x8000 != 0;
             physical_keys().observe(KeyCode::new(raw), down);
         }
         WHEEL_HOOK_READY.store(true, Ordering::Release);

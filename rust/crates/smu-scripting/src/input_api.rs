@@ -213,6 +213,7 @@ impl ScriptInputContext {
                 key.legacy_label()
             )));
         }
+        drop(captures);
         Ok(())
     }
 
