@@ -645,7 +645,7 @@ mod profile_orchestration_tests {
                 "Missing",
                 profile_service::ProfileLoadFailure::Missing,
             ),
-            format!("Profile 'Missing' was not found in {}.", path.display())
+            format!("Profile 'Missing' was not found in {}.", smu_core::display_path(&path))
         );
     }
 
@@ -689,8 +689,11 @@ mod profile_orchestration_tests {
         notify_profile_save_failure(&mut normal_shell, &service, "Profile 7");
         assert!(normal_shell.first_critical_for_testing().is_some_and(|message| {
             message.starts_with(
-                format!("Failed to save settings profile 'Profile 7' to {}.", path.display())
-                    .as_str(),
+                format!(
+                    "Failed to save settings profile 'Profile 7' to {}.",
+                    smu_core::display_path(&path)
+                )
+                .as_str(),
             )
         }));
         assert!(normal_shell.first_warning_for_testing().is_none());
@@ -699,8 +702,11 @@ mod profile_orchestration_tests {
         notify_default_promotion_failure(&mut default_shell, &service, "Profile 8");
         assert!(default_shell.first_critical_for_testing().is_some_and(|message| {
             message.starts_with(
-                format!("Failed to save settings profile 'Profile 8' to {}.", path.display())
-                    .as_str(),
+                format!(
+                    "Failed to save settings profile 'Profile 8' to {}.",
+                    smu_core::display_path(&path)
+                )
+                .as_str(),
             )
         }));
         assert_eq!(
@@ -3543,7 +3549,8 @@ fn run_ui_loop(context: UiLoopContext<'_>) -> Result<(), Box<dyn std::error::Err
                 let path = PathBuf::from(filename);
                 if !shell_state.script_ui_mut().queue_dropped_import_candidate(path.clone()) {
                     script_logging::shared().log_warning(
-                        format!("Rejected dropped script file: {}", path.display()).as_bytes(),
+                        format!("Rejected dropped script file: {}", smu_core::display_path(&path))
+                            .as_bytes(),
                     );
                 }
             }

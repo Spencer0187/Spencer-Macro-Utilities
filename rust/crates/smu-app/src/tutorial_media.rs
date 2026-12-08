@@ -106,14 +106,20 @@ fn load_texture(context: &mut Context, image: TutorialImage) -> Result<TutorialT
         .ok_or_else(|| format!("Macro tutorial image is missing: assets/{asset_name}"))?;
     let decoded = image::open(&path)
         .map_err(|error| {
-            format!("Macro tutorial image could not be loaded: {}: {error}", path.display())
+            format!(
+                "Macro tutorial image could not be loaded: {}: {error}",
+                smu_core::display_path(&path)
+            )
         })?
         .into_rgba8();
     let (width, height) = decoded.dimensions();
     let owned =
         OwnedTextureData::from_pixels(TextureFormat::RGBA32, width, height, decoded.as_raw())
             .map_err(|error| {
-                format!("Macro tutorial image texture is invalid: {}: {error}", path.display())
+                format!(
+                    "Macro tutorial image texture is invalid: {}: {error}",
+                    smu_core::display_path(&path)
+                )
             })?;
     let id = context.register_texture(owned);
     Ok(TutorialTexture { id, width, height })

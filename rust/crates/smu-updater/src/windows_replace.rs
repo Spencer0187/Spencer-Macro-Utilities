@@ -193,7 +193,7 @@ fn open_original_for_backup(source: &Path) -> Result<Option<File>, WindowsReplac
     if existing_target_is_unsafe(&metadata) {
         return Err(WindowsReplacementError::new(format!(
             "Windows updater refused a non-regular or reparse-point installed file: {}",
-            source.display()
+            smu_core::display_path(source)
         )));
     }
     Ok(Some(file))
@@ -285,14 +285,14 @@ fn inspect_safe_directory(path: &Path) -> Result<(), WindowsReplacementError> {
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(WindowsReplacementError::new(format!(
             "Windows updater refused a non-directory or symlink target ancestor: {}",
-            path.display()
+            smu_core::display_path(path)
         )));
     }
     #[cfg(target_os = "windows")]
     if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(WindowsReplacementError::new(format!(
             "Windows updater refused a reparse-point target ancestor: {}",
-            path.display()
+            smu_core::display_path(path)
         )));
     }
     Ok(())
@@ -345,7 +345,7 @@ fn pin_safe_directory(
         if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(WindowsReplacementError::new(format!(
                 "Windows updater refused a reparse-point target ancestor: {}",
-                path.display()
+                smu_core::display_path(path)
             )));
         }
         guards.handles.push(handle);
@@ -536,7 +536,7 @@ fn restore_records(
                 if first_error.is_none() {
                     first_error = Some(format!(
                         "Windows update rollback refused a non-regular or reparse-point target: {}",
-                        target.display()
+                        smu_core::display_path(&target)
                     ));
                 }
             }

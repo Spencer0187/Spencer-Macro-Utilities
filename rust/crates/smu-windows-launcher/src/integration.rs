@@ -76,7 +76,14 @@ fn shortcut_path() -> Result<PathBuf> {
 
 fn dialog(text: &str, flags: u32) -> bool {
     // SAFETY: all wide buffers are NUL-terminated and remain live for the call.
-    unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide(TITLE).as_ptr(), flags) == IDYES }
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(&*smu_core::display_diagnostic(text)).as_ptr(),
+            wide(TITLE).as_ptr(),
+            flags,
+        ) == IDYES
+    }
 }
 
 pub fn message(text: &str, error: bool) {

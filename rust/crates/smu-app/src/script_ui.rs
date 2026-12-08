@@ -234,8 +234,9 @@ fn is_supported_script_path(path: &Path) -> bool {
 }
 
 fn fallback_directory_entries(directory: &Path) -> Result<Vec<ScriptFileDialogEntry>, String> {
-    let entries = fs::read_dir(directory)
-        .map_err(|error| format!("Could not read {}: {error}", directory.display()))?;
+    let entries = fs::read_dir(directory).map_err(|error| {
+        format!("Could not read {}: {error}", smu_core::display_path(directory))
+    })?;
     let mut entries = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
@@ -329,7 +330,7 @@ pub fn render_sidebar(
     }
 
     if !state.import_error.is_empty() {
-        ui.text_colored(theme.error_color, &state.import_error);
+        ui.text_colored(theme.error_color, smu_core::display_diagnostic(&state.import_error));
     }
     if !state.import_notice.is_empty() {
         ui.text_colored(theme.warning_color, &state.import_notice);
@@ -468,10 +469,10 @@ fn render_script_details(ui: &Ui, script: &ScriptRecordSnapshot, theme: &ThemeDe
     };
     ui.text_colored(status_color, format!("Status: {status}"));
     if !script.last_error.is_empty() {
-        ui.text_colored(theme.error_color, &script.last_error);
+        ui.text_colored(theme.error_color, smu_core::display_diagnostic(&script.last_error));
     }
     if !script.last_warning.is_empty() {
-        ui.text_colored(theme.warning_color, &script.last_warning);
+        ui.text_colored(theme.warning_color, smu_core::display_diagnostic(&script.last_warning));
     }
     if !script.metadata.description.is_empty() {
         ui.text_wrapped(&script.metadata.description);
@@ -846,7 +847,7 @@ fn render_import_preview_line(ui: &Ui, line: &str, palette: ImportPreviewPalette
 
 fn render_import_preview(ui: &Ui, state: &ScriptUiState, theme: &ThemeDefinition) {
     if !state.preview_error.is_empty() {
-        ui.text_colored(theme.error_color, &state.preview_error);
+        ui.text_colored(theme.error_color, smu_core::display_diagnostic(&state.preview_error));
         return;
     }
     if state.preview.is_empty() {
@@ -1002,7 +1003,10 @@ pub fn render_file_dialog_fallback(ui: &Ui, state: &mut ScriptUiState) {
     let cancel_clicked = ui.button_with_size("Cancel", [90.0, 0.0]);
     if !state.file_dialog_fallback.error.is_empty() {
         ui.same_line();
-        ui.text_colored([1.0, 0.25, 0.25, 1.0], &state.file_dialog_fallback.error);
+        ui.text_colored(
+            [1.0, 0.25, 0.25, 1.0],
+            smu_core::display_diagnostic(&state.file_dialog_fallback.error),
+        );
     }
 
     if let Some(directory) = navigate_to {

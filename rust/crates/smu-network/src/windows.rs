@@ -290,10 +290,18 @@ impl std::fmt::Display for WinDivertLoadError {
                 write!(formatter, "Could not locate the running executable: {error}")
             }
             Self::MissingAsset(path) => {
-                write!(formatter, "Required WinDivert asset is missing: {}", path.display())
+                write!(
+                    formatter,
+                    "Required WinDivert asset is missing: {}",
+                    smu_core::display_path(path)
+                )
             }
             Self::LoadLibrary { path, win32_error } => {
-                write!(formatter, "Failed to load {} (Win32 error {win32_error}).", path.display())
+                write!(
+                    formatter,
+                    "Failed to load {} (Win32 error {win32_error}).",
+                    smu_core::display_path(path)
+                )
             }
             Self::MissingExport(name) => {
                 write!(formatter, "SMCWinDivert.dll is missing required export {name}.")

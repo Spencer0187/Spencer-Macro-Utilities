@@ -60,7 +60,10 @@ fn plain(path: &Path, directory: bool) -> Result<bool> {
                 || (directory && !meta.is_dir())
                 || (!directory && !meta.is_file()) =>
         {
-            Err(format!("SMU refused an unexpected or redirected path: {}", path.display()))
+            Err(format!(
+                "SMU refused an unexpected or redirected path: {}",
+                smu_core::display_path(path)
+            ))
         }
         Ok(_) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -80,7 +83,10 @@ fn owned(root: &Path) -> Result<bool> {
             .next()
             != Some(MAGIC)
     {
-        return Err(format!("SMU will not modify an unrecognized directory: {}", root.display()));
+        return Err(format!(
+            "SMU will not modify an unrecognized directory: {}",
+            smu_core::display_path(root)
+        ));
     }
     Ok(true)
 }
@@ -96,7 +102,7 @@ fn plain_tree(path: &Path) -> Result<()> {
         if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(format!(
                 "SMU refused redirected installation entry: {}",
-                entry.path().display()
+                smu_core::display_path(&entry.path())
             ));
         }
         if metadata.is_dir() {
@@ -164,7 +170,7 @@ fn retire_scratch(path: &Path) -> Result<()> {
         }
         // Windows rename does not replace an existing destination directory.
         return fs::rename(path, &preserved).map_err(|error| {
-            format!("Could not preserve the previous installation at {}: {error}. Close SMU and restart Windows before retrying. No unrecognized files were deleted.", path.display())
+            format!("Could not preserve the previous installation at {}: {error}. Close SMU and restart Windows before retrying. No unrecognized files were deleted.", smu_core::display_path(path))
         });
     }
     Err("Too many preserved SMU installation directories.".to_owned())
@@ -330,7 +336,7 @@ fn activate(layout: &Layout) -> Result<()> {
     if let Err(error) = fs::rename(&layout.stage, &layout.root) {
         if previous {
             fs::rename(&layout.backup, &layout.root).map_err(|restore| {
-                format!("Install failed: {error}. Previous installation remains at {} (restore failed: {restore}).", layout.backup.display())
+                format!("Install failed: {error}. Previous installation remains at {} (restore failed: {restore}).", smu_core::display_path(&layout.backup))
             })?;
         }
         return Err(io_error("Activate installation", error));

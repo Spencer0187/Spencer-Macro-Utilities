@@ -172,7 +172,10 @@ fn render_updater(
     if updater.checking {
         ui.text("Status: checking...");
     } else if updater.checked_once {
-        ui.text_wrapped(format!("Status: {}", updater.status_message));
+        ui.text_wrapped(format!(
+            "Status: {}",
+            smu_core::display_diagnostic(&updater.status_message)
+        ));
     } else if updater.enabled {
         ui.text("Status: not checked yet");
     } else {
@@ -222,7 +225,7 @@ fn render_updater(
         *action = Some(SettingsAction::OpenLatestRelease);
     }
     if !updater.action_message.is_empty() {
-        ui.text_wrapped(&updater.action_message);
+        ui.text_wrapped(smu_core::display_diagnostic(&updater.action_message));
     }
     crate::parity::separator(ui);
 }

@@ -10,6 +10,7 @@ build = "build.rs"
 workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+smu-core = { path = "../smu-core", version = "=0.0.0" }
 smu-updater = { path = "../smu-updater", version = "=0.0.0" }
 sha2.workspace = true
 windows-sys = { workspace = true, features = [

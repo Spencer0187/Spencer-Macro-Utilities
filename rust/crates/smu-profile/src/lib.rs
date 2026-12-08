@@ -37,13 +37,13 @@ pub enum ContainerFormat {
 pub enum ProfileError {
     #[error("settings root must be a JSON object")]
     RootNotObject,
-    #[error("settings I/O failed at {path}: {source}")]
+    #[error("settings I/O failed at {}: {source}", smu_core::display_path(.path))]
     Io {
         path: PathBuf,
         #[source]
         source: io::Error,
     },
-    #[error("invalid settings JSON at {path}: {source}")]
+    #[error("invalid settings JSON at {}: {source}", smu_core::display_path(.path))]
     Json {
         path: PathBuf,
         #[source]

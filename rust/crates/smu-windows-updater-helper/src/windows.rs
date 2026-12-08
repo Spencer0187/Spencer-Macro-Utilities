@@ -133,7 +133,8 @@ fn wide_null(value: &OsStr) -> Vec<u16> {
 
 pub fn show_error(message: &str) {
     let title = wide_null(OsStr::new("Spencer Macro Utilities Update Failed"));
-    let body = wide_null(OsStr::new(message));
+    let message = smu_core::display_diagnostic(message);
+    let body = wide_null(OsStr::new(message.as_ref()));
     // SAFETY: title and body are NUL-terminated UTF-16 strings and no owner window is required.
     unsafe {
         let _ =

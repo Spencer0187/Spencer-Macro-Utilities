@@ -93,9 +93,7 @@ impl ProfileBrowserService {
 
     #[must_use]
     pub fn path_display(&self) -> String {
-        self.path
-            .as_deref()
-            .map_or_else(|| "settings file".to_owned(), |path| path.display().to_string())
+        self.path.as_deref().map_or_else(|| "settings file".to_owned(), smu_core::display_path)
     }
 
     #[must_use]

@@ -397,7 +397,7 @@ impl ScriptManager {
         if !is_supported_script_extension(&normalized) {
             self.log_warning(&format!(
                 "Rejected imported script with unsupported extension: {}",
-                normalized.to_string_lossy()
+                smu_core::display_path(&normalized)
             ));
             return ScriptImportResult::UnsupportedExtension;
         }
@@ -413,7 +413,7 @@ impl ScriptManager {
             if Self::is_duplicate_path_locked(&scripts, record.path()) {
                 self.log_warning(&format!(
                     "Script is already imported: {}",
-                    record.path().to_string_lossy()
+                    smu_core::display_path(record.path())
                 ));
                 return ScriptImportResult::AlreadyImported;
             }

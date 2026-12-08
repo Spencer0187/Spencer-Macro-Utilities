@@ -1375,6 +1375,7 @@ name = "smu-network"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "smu-core",
  "smu-process",
  "smu-roblox",
  "windows-sys",
@@ -1397,6 +1398,7 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+ "smu-core",
  "thiserror",
 ]
 
@@ -1441,6 +1443,7 @@ dependencies = [
  "libc",
  "serde_json",
  "sha2",
+ "smu-core",
  "windows-sys",
  "zip",
 ]
@@ -1450,6 +1453,7 @@ name = "smu-windows-launcher"
 version = "0.0.0"
 dependencies = [
  "sha2",
+ "smu-core",
  "smu-updater",
  "windows-sys",
  "winres",
@@ -1459,6 +1463,7 @@ dependencies = [
 name = "smu-windows-updater-helper"
 version = "0.0.0"
 dependencies = [
+ "smu-core",
  "smu-updater",
  "windows-sys",
  "winres",

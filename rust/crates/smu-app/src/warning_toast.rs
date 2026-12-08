@@ -15,7 +15,7 @@ pub struct WarningToastState {
 
 impl WarningToastState {
     pub fn push(&mut self, message: impl Into<String>) {
-        self.messages.push_back(message.into());
+        self.messages.push_back(smu_core::display_diagnostic(&message.into()).into_owned());
     }
 
     #[must_use]
@@ -109,6 +109,16 @@ fn render_selectable_message(ui: &Ui, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::WarningToastState;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn visible_diagnostic_does_not_leak_extended_path_prefix() {
+        let mut state = WarningToastState::default();
+        state.push(r"Failed at \\?\D:\Downloads\macro.smus");
+        assert!(state.front().is_some_and(|message| {
+            message.starts_with(r"Failed at D:\Downloads\macro.smus") && !message.contains(r"\\?\")
+        }));
+    }
 
     #[test]
     fn fifo_preserves_warning_order_and_dismissal() {

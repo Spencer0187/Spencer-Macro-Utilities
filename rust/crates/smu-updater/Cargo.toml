@@ -9,6 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+smu-core = { path = "../smu-core", version = "=0.0.0" }
 serde_json.workspace = true
 sha2.workspace = true
 zip.workspace = true

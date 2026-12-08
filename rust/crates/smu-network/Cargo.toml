@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+smu-core = { path = "../smu-core", version = "=0.0.0" }
 smu-roblox = { path = "../smu-roblox", version = "=0.0.0" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
