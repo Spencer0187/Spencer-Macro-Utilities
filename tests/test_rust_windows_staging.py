@@ -414,7 +414,7 @@ class RustWindowsStagingTest(unittest.TestCase):
             "set_event_enabled(EventType::DropFile, true)",
             "Event::DropFile { filename, .. }",
             "queue_dropped_import_candidate(path.clone())",
-            'format!("Rejected dropped script file: {}", path.display())',
+            'format!("Rejected dropped script file: {}", smu_core::display_path(&path))',
             "windows_drop_filter::allow_elevated_file_drops(hwnd)",
         ):
             self.assertIn(expected, main)
