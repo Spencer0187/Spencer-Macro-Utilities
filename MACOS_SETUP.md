@@ -37,7 +37,7 @@ SMU cannot grant macOS privacy permissions itself. Use the in-app macOS permissi
 - Screen Recording is required for Lua `getPixelColor()` and `getPixelRect()` display reads.
 - Automation and Apple Events are not used by this backend.
 
-After granting Accessibility, SMU automatically rechecks it every 500 ms and starts macro input without a restart. Screen Recording is not requested at startup: the first script pixel read requests it if needed. After approving Screen Recording, quit and reopen SMU, then rerun the script.
+The setup button opens the Accessibility settings pane directly, without also requesting a native authorization dialog. If SMU is not listed, use the + button to add the current app. After granting Accessibility, SMU automatically rechecks it every 500 ms and starts macro input without a restart. Screen Recording is not requested at startup: the first script pixel read requests it if needed. After approving Screen Recording, quit and reopen SMU, then rerun the script.
 
 If Accessibility is missing even though System Settings shows an enabled old SMU entry, click Reset Accessibility Entry in the setup screen. SMU resets only its Accessibility entry, then you can approve the current app again. For stale Screen Recording permissions, repair the app entry in System Settings and restart SMU before running a pixel-reading script.
 

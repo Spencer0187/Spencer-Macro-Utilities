@@ -4,12 +4,8 @@ use crate::{
     CursorPosition, DisplayCapture, DisplayError, PixelColor, ScreenBounds,
     macos_display_index_for_point, macos_global_screen_bounds, macos_screen_bounds_from_edges,
 };
-use objc2_application_services::{
-    AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt,
-};
-use objc2_core_foundation::{
-    CFBoolean, CFDictionary, CFRetained, CFString, CGPoint, CGRect, CGSize,
-};
+use objc2_application_services::AXIsProcessTrusted;
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 #[allow(deprecated)]
 use objc2_core_graphics::CGDisplayCreateImage;
 use objc2_core_graphics::{
@@ -113,17 +109,6 @@ pub fn accessibility_trusted() -> bool {
 #[must_use]
 pub fn screen_recording_trusted() -> bool {
     CGPreflightScreenCaptureAccess()
-}
-
-#[must_use]
-pub fn request_accessibility_permission() -> bool {
-    // SAFETY: kAXTrustedCheckOptionPrompt is a process-lifetime immutable CoreFoundation string.
-    let prompt_key = unsafe { kAXTrustedCheckOptionPrompt };
-    let options =
-        CFDictionary::<CFString, CFBoolean>::from_slices(&[prompt_key], &[CFBoolean::new(true)]);
-    // SAFETY: the dictionary contains the documented CFString -> CFBoolean accessibility option.
-    let trusted = unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) };
-    trusted || accessibility_trusted()
 }
 
 #[must_use]
@@ -370,11 +355,9 @@ impl DisplayCapture for MacosDisplayCapture {
         if cancelled() {
             return Err(DisplayError::new("macOS Accessibility permission request was cancelled."));
         }
-        if request_accessibility_permission() {
-            Ok(())
-        } else {
-            Err(DisplayError::new(ACCESSIBILITY_PERMISSION_REASON))
-        }
+        // The app owns the Accessibility setup flow; a Lua call must not
+        // create an independent asynchronous authorization dialog.
+        Err(DisplayError::new(ACCESSIBILITY_PERMISSION_REASON))
     }
 
     fn sample_pixel(&self, x: i32, y: i32) -> Result<PixelColor, DisplayError> {

@@ -33,7 +33,7 @@ fn status_from_permissions(
     let mut details = if accessibility_granted {
         String::new()
     } else {
-        "If SMU is already enabled in System Settings, reset its Accessibility entry and approve the current app again.".to_owned()
+        "If SMU is not listed, use the + button to add this app. If an existing enabled entry does not work, reset the Accessibility entry and approve the current app again.".to_owned()
     };
     if permission_repair_recommended {
         details.push_str(
@@ -60,7 +60,7 @@ mod platform {
         MacosPermissionSetupStatus, Path, PathBuf, app_bundle_from_executable,
         permission_repair_marker_path, status_from_permissions,
     };
-    use smu_display::macos::{accessibility_trusted, request_accessibility_permission};
+    use smu_display::macos::accessibility_trusted;
     use std::fs;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
@@ -200,11 +200,12 @@ mod platform {
         }
 
         pub fn request_accessibility(&self) {
-            let trusted = request_accessibility_permission();
-            let message = if trusted || accessibility_trusted() {
+            // The system prompt is asynchronous. Opening Settings alongside it
+            // can leave a stale authorization dialog even after approval.
+            let message = if accessibility_trusted() {
                 "Accessibility is granted.".to_owned()
             } else if open_accessibility_settings() {
-                "Enable SMU in Accessibility. This window will close automatically.".to_owned()
+                "Enable SMU in Accessibility, or add this app with the + button if it is not listed. This window will close automatically.".to_owned()
             } else {
                 "Open System Settings > Privacy & Security > Accessibility to approve SMU."
                     .to_owned()
