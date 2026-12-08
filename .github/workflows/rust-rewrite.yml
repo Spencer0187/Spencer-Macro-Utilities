@@ -102,6 +102,16 @@ jobs:
         run: rustup toolchain install 1.98.0 --profile minimal --component clippy,rustfmt
       - name: Select pinned Rust toolchain
         run: rustup override set 1.98.0
+      - name: Restore Rust dependency build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-check-v1
+          cache-workspace-crates: "false"
+          cache-bin: "false"
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rust-rewrite') }}
+          workspaces: |
+            rust -> target
+
       - name: macOS native-adapter source-contract tests
         working-directory: .
         run: python3 -m unittest tests.test_rust_macos_process tests.test_rust_macos_input tests.test_rust_macos_display tests.test_rust_macos_app tests.test_rust_macos_updater
@@ -115,8 +125,17 @@ jobs:
         run: cargo check -p smu-app
       - name: Clippy SDL3 + Dear ImGui application spike
         run: cargo clippy -p smu-app --all-targets -- -D warnings
+      - name: Cache pinned cargo-deny
+        uses: actions/cache@v4
+        id: cargo-deny-cache
+        with:
+          path: ~/.local/smu-ci/cargo-deny
+          key: cargo-deny-0.19.9-${{ runner.os }}-${{ runner.arch }}-rust-1.98.0
       - name: Install cargo-deny
-        run: cargo install cargo-deny --locked --version 0.19.9
+        if: steps.cargo-deny-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-deny --locked --version 0.19.9 --root ~/.local/smu-ci/cargo-deny
+      - name: Expose pinned cargo-deny
+        run: echo "$HOME/.local/smu-ci/cargo-deny/bin" >> "$GITHUB_PATH"
       - name: Dependency policy
         run: cargo deny check
 
@@ -133,6 +152,17 @@ jobs:
         run: rustup override set 1.98.0
       - name: Install universal Apple Rust targets
         run: rustup target add --toolchain 1.98.0 aarch64-apple-darwin x86_64-apple-darwin
+      - name: Restore Rust dependency build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: macos-check-v1
+          cache-workspace-crates: "false"
+          cache-bin: "false"
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rust-rewrite') }}
+          workspaces: |
+            rust -> target
+            rust -> ../build/rust-macos-target
+
       - name: Test Rust macOS staging contract
         working-directory: .
         run: python3 -m unittest tests.test_rust_macos_staging tests.test_rust_macos_updater
@@ -236,6 +266,17 @@ jobs:
         run: rustup toolchain install 1.98.0 --profile minimal --component clippy,rustfmt
       - name: Select pinned Rust toolchain
         run: rustup override set 1.98.0
+      - name: Restore Rust dependency build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: windows-check-v1
+          cache-workspace-crates: "false"
+          cache-bin: "false"
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rust-rewrite') }}
+          workspaces: |
+            rust -> target
+            rust -> ../build/rust-windows-target
+
       - name: Windows Rust packaging/manifest unit tests
         run: python -m unittest tests.test_rust_windows_staging tests.test_rust_windows_signpath tests.test_update_manifest
       - name: Stage experimental Windows Rust application

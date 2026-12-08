@@ -108,6 +108,9 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.98.0 --profile minimal
 
+      - name: Select pinned Rust toolchain
+        run: rustup override set 1.98.0
+
       - name: Install supported CMake
         run: |
           python -m pip install --disable-pip-version-check 'cmake==3.31.6'
@@ -162,6 +165,16 @@ jobs:
 
       - name: Test Rust Linux staging helper
         run: python3 -m unittest tests.test_rust_linux_staging
+
+      - name: Restore Rust dependency build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-package-v1
+          cache-workspace-crates: "false"
+          cache-bin: "false"
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rust-rewrite') }}
+          workspaces: |
+            rust -> ../build/linux-release/rust-cargo-target
 
       - name: Build all Linux formats
         env:
@@ -296,6 +309,17 @@ jobs:
         run: rustup toolchain install 1.98.0 --profile minimal
       - name: Select pinned Rust toolchain
         run: rustup override set 1.98.0
+      - name: Restore Rust dependency build cache
+        if: ${{ !inputs.release_mode && !inputs.test_signing }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: windows-package-v1
+          cache-workspace-crates: "false"
+          cache-bin: "false"
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rust-rewrite') }}
+          workspaces: |
+            rust -> ../build/rust-windows-target
+
       - name: Stage Rust Windows runtime
         run: >-
           python scripts/stage_rust_windows_app.py
@@ -470,6 +494,17 @@ jobs:
         run: |
           rustup toolchain install 1.98.0 --profile minimal
           rustup target add --toolchain 1.98.0 aarch64-apple-darwin x86_64-apple-darwin
+          rustup override set 1.98.0
+
+      - name: Restore Rust dependency build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: macos-package-v1
+          cache-workspace-crates: "false"
+          cache-bin: "false"
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/rust-rewrite') }}
+          workspaces: |
+            rust -> ../out/build/rust-macos-target
 
       - name: Build Rust universal app, ZIP, and DMG without a release certificate
         env:
